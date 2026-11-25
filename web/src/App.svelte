@@ -29,7 +29,9 @@
 
   const AHEAD = 3
   /** How long the chosen screen stays up with its mark before the next one. */
-  const FLASH_MS = 260
+  const FLASH_MS = 110
+  /** A reject changes Pan, so its stamp stays a touch longer, still under a quarter second. */
+  const REJECT_MS = 200
   const HINTS_KEY = 'punctum-ui.hints'
   const REFILL_BELOW = 6
   const PENDING_KEY = 'punctum-ui.pending'
@@ -49,9 +51,14 @@
   let recorded = $state(0)
   let rehearsed = $state(0)
   let failing = $state<string | null>(null)
-  let pending = $state<object[]>(loadPending())
+  /** Trials and rejects not yet accepted by punctumd, oldest first. Kept in
+   * the browser, so closing the tab or punctumd being down loses nothing. */
+  type Pending = { kind: 'trial' | 'reject'; runId: string; body: Record<string, unknown> }
+  let pending = $state<Pending[]>(loadPending())
   /** What was just chosen, drawn over the screen it was chosen on. */
-  let flash = $state.raw<{ kind: 'pick' | 'yes' | 'no' | 'none' | 'skip'; slot: number | null } | null>(null)
+  let flash = $state.raw<{ kind: 'pick' | 'yes' | 'no' | 'none' | 'skip' | 'reject'; slot: number | null } | null>(null)
+  /** The sitting that just ended, for the "saved" line on the setup screen. */
+  let lastRun = $state<{ runId: string; source: 'punctum' | 'rehearsal'; choices: number; rejects: number; refused: number } | null>(null)
   let hints = $state(loadHints())
 
   function loadHints(): boolean {
@@ -68,9 +75,13 @@
   let runId = ''
   let epoch = 0 // bumped on every start, so a late fetch from an old sitting is dropped
 
-  function loadPending(): object[] {
+  function loadPending(): Pending[] {
     try {
-      return JSON.parse(localStorage.getItem(PENDING_KEY) ?? '[]')
+      const rows = JSON.parse(localStorage.getItem(PENDING_KEY) ?? '[]') as Record<string, unknown>[]
+      // Before rejects existed, a pending entry was the bare trial body.
+      return rows.map((r) =>
+        r.kind && r.body ? (r as unknown as Pending) : { kind: 'trial', runId: String(r.runId ?? ''), body: r },
+      )
     } catch {
       return []
     }
@@ -190,6 +201,7 @@
     const d = new Date()
     const pad = (n: number) => String(n).padStart(2, '0')
     runId = `run-${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`
+    lastRun = { runId, source: 'rehearsal', choices: 0, rejects: 0, refused: 0 }
     judging = true
     waiting = true
     void refill()
@@ -220,11 +232,13 @@
     if (slate.samplingStrategy) body.samplingStrategy = slate.samplingStrategy
     if (slate.stimulusId) body.stimulusId = slate.stimulusId
     if (slate.source === 'punctum') {
-      pending = [...pending, body]
+      pending = [...pending, { kind: 'trial', runId, body }]
       savePending()
       void send()
+      if (lastRun) lastRun = { ...lastRun, source: 'punctum', choices: lastRun.choices + 1 }
     } else {
       rehearsed++
+      if (lastRun) lastRun = { ...lastRun, choices: lastRun.choices + 1 }
     }
     // Hold this screen just long enough to show the choice. The clock is
     // already stopped (t0 is cleared), and the next screen's clock starts
@@ -243,30 +257,74 @@
     }, FLASH_MS)
   }
 
+  /** Shift with a choice key: this picture should not be judged at all.
+   * The slate is thrown away with no trial; punctumd marks the picture
+   * rejected in Pan and sends a clean slate to show in its place. */
+  function reject(slot: number) {
+    if (!current || t0 === null) return
+    const { slate } = current
+    const cand = slate.candidates[slot]
+    if (!cand) return
+    t0 = null
+    // Any slate already fetched with this picture on it goes too.
+    buffer = buffer.filter((s) => !s.candidates.some((c) => c.imageId === cand.imageId))
+    if (slate.source === 'punctum') {
+      const body: Record<string, unknown> = { imageId: cand.imageId, format }
+      if (store) body.panStore = store
+      if (set) body.setId = set
+      pending = [...pending, { kind: 'reject', runId, body }]
+      savePending()
+      void send()
+      if (lastRun) lastRun = { ...lastRun, source: 'punctum', rejects: lastRun.rejects + 1 }
+    } else {
+      rehearsed++
+      if (lastRun) lastRun = { ...lastRun, rejects: lastRun.rejects + 1 }
+    }
+    flash = { kind: 'reject', slot }
+    const mine = epoch
+    setTimeout(() => {
+      if (mine !== epoch) return
+      flash = null
+      void advance()
+    }, REJECT_MS)
+  }
+
+  /** punctumd's clean slate, slotted in among the ones already being
+   * preloaded so it is decoded before its turn comes. */
+  function useReplacement(s: Slate | null | undefined) {
+    if (!s || !judging || s.candidates.length !== { solo: 1, duel: 2, quad: 4 }[format]) return
+    const slate: Slate = { ...s, source: 'punctum' }
+    buffer.splice(Math.min(AHEAD - 1, buffer.length), 0, slate)
+    void decode(slate)
+  }
+
   let sending = false
   async function send() {
     if (sending) return
     sending = true
     while (pending.length) {
+      const job = pending[0]
       try {
-        await json('/api/trials', {
+        const r = await json<{ replacementSlate?: Slate | null }>(job.kind === 'reject' ? '/api/reject' : '/api/trials', {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
-          body: JSON.stringify(pending[0]),
+          body: JSON.stringify(job.body),
         })
         pending = pending.slice(1)
         savePending()
-        recorded++
+        if (job.kind === 'trial') recorded++
+        else if (job.runId === runId && judging && job.body.format === format) useReplacement(r?.replacementSlate)
         failing = null
       } catch (e) {
         failing = (e as Error).message
-        // A 400 is punctumd refusing this one trial; holding it would block
-        // every trial after it. (A 404 means the judge's store is missing,
+        // A 400 is punctumd refusing this one entry; holding it would block
+        // every one after it. (A 404 means the judge's store is missing,
         // and anything else may pass, so those are retried.)
         if ((e as { status?: number }).status === 400) {
-          console.warn('punctumd refused a trial', failing, pending[0])
+          console.warn(`punctumd refused a ${job.kind}`, failing, job.body)
           pending = pending.slice(1)
           savePending()
+          if (lastRun && job.runId === lastRun.runId) lastRun = { ...lastRun, refused: lastRun.refused + 1 }
           continue
         }
         await new Promise((r) => setTimeout(r, 3000))
@@ -306,7 +364,17 @@
     const k = e.key
     const at = e.timeStamp
     let done = true
-    if (k === ' ') choose('skipped', null, at)
+    // Shift turns a choice key into "reject this picture". The digit is read
+    // from e.code, because shift turns e.key '1' into '!' on most layouts.
+    const digit = /^(?:Digit|Numpad)([1-4])$/.exec(e.code)?.[1]
+    const n = { solo: 1, duel: 2, quad: 4 }[format]
+    if (e.shiftKey && digit && Number(digit) <= n) reject(Number(digit) - 1)
+    else if (e.shiftKey && format === 'duel' && k === 'ArrowLeft') reject(0)
+    else if (e.shiftKey && format === 'duel' && k === 'ArrowRight') reject(1)
+    else if (e.shiftKey && format === 'solo' && k === 'ArrowDown') reject(0)
+    else if (format === 'solo' && (k === 'x' || k === 'X')) reject(0)
+    else if (e.shiftKey && k !== ' ') done = false
+    else if (k === ' ') choose('skipped', null, at)
     else if (format === 'solo' && (k === 'ArrowUp' || k === 'k')) choose('liked', 0, at)
     else if (format === 'solo' && (k === 'ArrowDown' || k === 'j')) choose('disliked', null, at)
     else if (format === 'duel' && (k === 'ArrowLeft' || k === '1')) choose('selected', 0, at)
@@ -336,6 +404,11 @@
     return () => clearInterval(iv)
   })
 
+  const lastRunSending = $derived(lastRun ? pending.filter((p) => p.runId === lastRun!.runId).length : 0)
+  function plural(n: number, word: string) {
+    return `${n} ${word}${n === 1 ? '' : 's'}`
+  }
+
   const recording = $derived(!!health?.punctum.up && health.punctum.queue)
   const dot = $derived(
     failing && pending.length ? 'fail' : current?.slate.source === 'punctum' ? 'rec' : 'rehearse',
@@ -353,7 +426,8 @@
         <div
           class="slot"
           class:chosen={chosen && (flash?.kind === 'pick' || flash?.kind === 'yes')}
-          class:lost={(flash?.kind === 'pick' && !chosen) || flash?.kind === 'no' || flash?.kind === 'none'}
+          class:lost={(flash?.kind === 'pick' && !chosen) || flash?.kind === 'no' || flash?.kind === 'none' || (flash?.kind === 'reject' && !chosen)}
+          class:rejected={chosen && flash?.kind === 'reject'}
         >
           <div class="pic" use:put={img}></div>
           {#if hints && !flash}
@@ -363,7 +437,12 @@
               <span class="hint corner">{i + 1}</span>
             {/if}
           {/if}
-          {#if flash && (chosen || flash.kind === 'no' || flash.kind === 'none')}
+          {#if flash?.kind === 'reject' && chosen}
+            <span class="stamp">
+              rejected
+              <small>{current.slate.source === 'punctum' ? 'out of Pan · screen discarded' : 'rehearsal · nothing sent'}</small>
+            </span>
+          {:else if flash && (chosen || flash.kind === 'no' || flash.kind === 'none')}
             <span class="mark {flash.kind === 'no' || flash.kind === 'none' ? 'x' : 'tick'}">
               {flash.kind === 'no' || flash.kind === 'none' ? '✕' : '✓'}
             </span>
@@ -373,21 +452,28 @@
       {#if flash?.kind === 'skip'}<span class="mark skip">skip</span>{/if}
       {#if hints && !flash}
         <span class="strip">
-          {#if format === 'solo'}↑ yes &nbsp;·&nbsp; ↓ no &nbsp;·&nbsp; space skip
-          {:else if format === 'duel'}← 1 left &nbsp;·&nbsp; 2 → right &nbsp;·&nbsp; 0 neither &nbsp;·&nbsp; space skip
-          {:else}1 – 4 that one &nbsp;·&nbsp; 0 none &nbsp;·&nbsp; space skip{/if}
+          {#if format === 'solo'}↑ yes &nbsp;·&nbsp; ↓ no &nbsp;·&nbsp; space skip &nbsp;·&nbsp; x reject broken
+          {:else if format === 'duel'}← 1 left &nbsp;·&nbsp; 2 → right &nbsp;·&nbsp; 0 neither &nbsp;·&nbsp; space skip &nbsp;·&nbsp; shift+1/2 reject broken
+          {:else}1 – 4 that one &nbsp;·&nbsp; 0 none &nbsp;·&nbsp; space skip &nbsp;·&nbsp; shift+1–4 reject broken{/if}
           &nbsp;·&nbsp; h hide
         </span>
       {/if}
     {:else if waiting}
       <span class="wait"></span>
     {/if}
+    {#if !flash}
+      <!-- Always shown, labels on or off: nobody should have to guess the way out. -->
+      <span class="exit">
+        <kbd>esc</kbd> finish
+        {#if current?.slate.source === 'punctum'}<span class="why">· each choice saves as you make it</span>{/if}
+      </span>
+    {/if}
     {#if help}
       <aside class="keys">
-        {#if format === 'solo'}<p><b>↑ k</b> yes <b>↓ j</b> no</p>{/if}
-        {#if format === 'duel'}<p><b>← 1</b> left <b>→ 2</b> right <b>0</b> neither</p>{/if}
-        {#if format === 'quad'}<p><b>1 2 / 3 4</b> that one <b>0</b> none</p>{/if}
-        <p><b>space</b> skip <b>h</b> key labels <b>esc</b> stop <b>?</b> hide</p>
+        {#if format === 'solo'}<p><b>↑ k</b> yes <b>↓ j</b> no <b>x</b> or <b>shift ↓</b> reject broken</p>{/if}
+        {#if format === 'duel'}<p><b>← 1</b> left <b>→ 2</b> right <b>0</b> neither <b>shift</b> + side reject that one</p>{/if}
+        {#if format === 'quad'}<p><b>1 2 / 3 4</b> that one <b>0</b> none <b>shift</b> + number reject that one</p>{/if}
+        <p><b>space</b> skip <b>h</b> key labels <b>esc</b> finish <b>?</b> hide</p>
         <p class="small">
           {current?.slate.source === 'punctum' ? `recording to ${health?.judge}` : 'rehearsal — nothing is recorded'}
           {#if pending.length} · {pending.length} waiting to send{/if}
@@ -399,6 +485,30 @@
 {:else}
   <main class="setup">
     <h1>punctum</h1>
+
+    {#if lastRun && (lastRun.choices || lastRun.rejects)}
+      {@const n = lastRun.choices + lastRun.rejects}
+      {@const words = [lastRun.choices ? plural(lastRun.choices, 'choice') : '', lastRun.rejects ? plural(lastRun.rejects, 'reject') : ''].filter(Boolean).join(' and ')}
+      <section class="saved" class:busy={lastRunSending > 0} class:rehearsal={lastRun.source === 'rehearsal'}>
+        {#if lastRun.source === 'rehearsal'}
+          <p class="big">Rehearsal finished. Nothing was recorded.</p>
+          <p>{words} made on random pictures while punctumd was not serving a queue.</p>
+        {:else if lastRunSending > 0}
+          <p class="big">Saving… {lastRunSending} of {n} still to send</p>
+          <p>
+            {failing
+              ? `punctumd is not answering (${failing}). They are kept in this browser and send by themselves when it is back; closing the tab is safe.`
+              : 'This takes a moment. Leaving the page is safe; they send next time it opens.'}
+          </p>
+        {:else}
+          <p class="big">✓ Saved in Punctum: {words} recorded.</p>
+          <p>
+            In {health?.judge ?? 'the judge'}'s Punctum store{lastRun.rejects ? '; rejected pictures are marked rejected in their own Pan stores' : ''}.
+            {#if lastRun.refused}{lastRun.refused} refused by punctumd and not kept (see the browser console).{/if}
+          </p>
+        {/if}
+      </section>
+    {/if}
 
     <section class="formats">
       {#each [['solo', 's', 'one picture', 'yes or no'], ['duel', 'd', 'two pictures', 'which one'], ['quad', 'q', 'four pictures', 'which one']] as [f, key, what, ask] (f)}
@@ -435,7 +545,8 @@
       <p><b>solo</b> ↑ or k yes · ↓ or j no</p>
       <p><b>duel</b> ← or 1 left · → or 2 right · 0 neither</p>
       <p><b>quad</b> 1 2 3 4, read like a page · 0 none</p>
-      <p><b>always</b> space skip · h key labels · esc back here · ? keys</p>
+      <p><b>reject</b> shift + the picture's key (x on solo): broken, blank or not a picture. Marks it rejected in Pan; that screen counts for nothing</p>
+      <p><b>always</b> space skip · h key labels · esc finish, back here · ? keys</p>
     </section>
 
     <section class="state">
@@ -602,6 +713,35 @@
     opacity: 0.6;
   }
 
+  .saved {
+    border: 2px solid #000;
+    padding: 1rem 1.2rem;
+    margin: -1.5rem 0 2.5rem;
+    animation: arrive 0.3s ease-out;
+  }
+  .saved p {
+    margin: 0;
+    font-size: 0.85rem;
+    line-height: 1.6;
+  }
+  .saved .big {
+    font-size: 1.35rem;
+    margin-bottom: 0.3rem;
+  }
+  .saved.busy {
+    border-style: dashed;
+  }
+  .saved.rehearsal {
+    border-color: #888;
+    color: #555;
+  }
+  @keyframes arrive {
+    from {
+      opacity: 0;
+      transform: translateY(-6px);
+    }
+  }
+
   /* ---- the trial: pictures and nothing else ---- */
   .stage {
     position: fixed;
@@ -639,7 +779,7 @@
     user-select: none;
     transition: opacity 0.08s;
   }
-  /* the choice, unmistakable for a quarter second */
+  /* the choice, a flicker you cannot miss */
   .chosen .pic :global(img) {
     outline: 8px solid #fff;
     outline-offset: -8px;
@@ -661,7 +801,7 @@
     font: 14vmin/1 system-ui, sans-serif;
     pointer-events: none;
     z-index: 2;
-    animation: pop 0.26s ease-out;
+    animation: pop 0.08s ease-out;
   }
   .mark.tick {
     background: #fff;
@@ -722,6 +862,60 @@
     font: 0.8rem/1.6 ui-monospace, Menlo, monospace;
     white-space: nowrap;
     pointer-events: none;
+  }
+  .exit {
+    position: fixed;
+    top: 6px;
+    right: 10px;
+    z-index: 2;
+    color: rgba(255, 255, 255, 0.55);
+    font: 0.8rem/1.4 ui-monospace, Menlo, monospace;
+    pointer-events: none;
+  }
+  .exit kbd {
+    opacity: 1;
+    margin-right: 0.3em;
+  }
+  .exit .why {
+    color: rgba(255, 255, 255, 0.35);
+  }
+  /* a reject: the picture greys out under a red stamp */
+  .rejected .pic :global(img) {
+    filter: grayscale(1) brightness(0.45);
+    outline: 8px solid #e0604f;
+    outline-offset: -8px;
+  }
+  .stamp {
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    transform: translate(-50%, -50%) rotate(-8deg);
+    z-index: 2;
+    pointer-events: none;
+    padding: 0.25em 0.7em 0.35em;
+    border: 0.6vmin solid #e0604f;
+    color: #e0604f;
+    background: rgba(0, 0, 0, 0.7);
+    font: 9vmin/1 'American Typewriter', 'Courier New', monospace;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    text-align: center;
+    animation: slam 0.1s ease-out;
+  }
+  .stamp small {
+    display: block;
+    margin-top: 0.4em;
+    font-size: 1.5vmin;
+    letter-spacing: 0.1em;
+  }
+  .quad .stamp {
+    font-size: 6vmin;
+  }
+  @keyframes slam {
+    from {
+      transform: translate(-50%, -50%) rotate(-8deg) scale(1.6);
+      opacity: 0;
+    }
   }
   .dot {
     position: fixed;

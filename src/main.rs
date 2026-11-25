@@ -12,6 +12,10 @@
 //! slates: pictures drawn at random from pand. The page shows those like any
 //! other slate but records nothing, because a choice on a slate punctumd did
 //! not choose would enter its ledger with a sampling it cannot know.
+//!
+//! A picture that should not be judged at all is REJECTED (`/reject`):
+//! punctumd marks it rejected in Pan, drops it from the pool, records no
+//! trial, and hands back a clean slate to show instead.
 
 use axum::body::Body;
 use axum::extract::{Path, Query, State};
@@ -92,6 +96,7 @@ async fn main() {
         .route("/api/sets", get(sets))
         .route("/api/queue", get(queue))
         .route("/api/trials", post(trials))
+        .route("/api/reject", post(reject))
         .route("/media/{id}", get(media))
         .route("/media/{id}/thumbnail", get(thumb))
         .fallback(get(page))
@@ -433,6 +438,40 @@ async fn trials(State(app): S, Json(body): Json<Value>) -> Response {
         }
         Err(e) => gateway(format!("punctumd is not answering: {e}")),
     }
+}
+
+// ---- rejects --------------------------------------------------------------
+
+/// A picture that should never have been on screen (broken, blank, not a
+/// picture at all). punctumd marks it rejected in its own Pan store, takes it
+/// out of every future slate, and records no trial for the slate it was on.
+/// When the format is given, punctumd answers with a clean slate to show in
+/// its place; that slate is cut down here the same way `/queue` slates are.
+async fn reject(State(app): S, Json(body): Json<Value>) -> Response {
+    let Some(image) = body.get("imageId").and_then(Value::as_str) else {
+        return bad("imageId is required");
+    };
+    if media_id(image).is_none() {
+        return bad("imageId must be a Pan image address");
+    }
+    let k = body.get("format").and_then(Value::as_str).and_then(per_slate);
+    let url = format!("{}/punctum/{}/reject", app.punctumd, app.judge);
+    let r = match app.http.post(&url).json(&body).send().await {
+        Ok(r) => r,
+        Err(e) => return gateway(format!("punctumd is not answering: {e}")),
+    };
+    let code = StatusCode::from_u16(r.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
+    let mut v = r.json::<Value>().await.unwrap_or(Value::Null);
+    if code.is_success() {
+        let slate = match (k, v.get("replacementSlate")) {
+            (Some(k), Some(s)) if !s.is_null() => normalise(&json!([s]), k).pop().unwrap_or(Value::Null),
+            _ => Value::Null,
+        };
+        if let Some(o) = v.as_object_mut() {
+            o.insert("replacementSlate".into(), slate);
+        }
+    }
+    (code, Json(v)).into_response()
 }
 
 // ---- pictures (pand) ------------------------------------------------------
