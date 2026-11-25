@@ -33,6 +33,14 @@
   /** A reject changes Pan, so its stamp stays a touch longer, still under a quarter second. */
   const REJECT_MS = 200
   const HINTS_KEY = 'punctum-ui.hints'
+  /** Which picture each arrow points at. Quad is laid out as a cross:
+   * slot 0 on the left, 1 at the top, 2 at the bottom, 3 on the right. */
+  const ARROW_SLOT: Record<Format, Record<string, number>> = {
+    solo: {},
+    duel: { ArrowLeft: 0, ArrowRight: 1 },
+    quad: { ArrowLeft: 0, ArrowUp: 1, ArrowDown: 2, ArrowRight: 3 },
+  }
+  const ARROW_OF = ['←', '↑', '↓', '→']
   const REFILL_BELOW = 6
   const PENDING_KEY = 'punctum-ui.pending'
 
@@ -363,24 +371,16 @@
     if (e.repeat || t0 === null || !current) return
     const k = e.key
     const at = e.timeStamp
+    // One rule on every screen: an arrow picks, shift with the same arrow
+    // rejects that picture, space skips (goodlux, 2026-11-25). The only
+    // other key is x on solo, the reject key the other apps already use.
+    const slot = ARROW_SLOT[format][k]
     let done = true
-    // Shift turns a choice key into "reject this picture". The digit is read
-    // from e.code, because shift turns e.key '1' into '!' on most layouts.
-    const digit = /^(?:Digit|Numpad)([1-4])$/.exec(e.code)?.[1]
-    const n = { solo: 1, duel: 2, quad: 4 }[format]
-    if (e.shiftKey && digit && Number(digit) <= n) reject(Number(digit) - 1)
-    else if (e.shiftKey && format === 'duel' && k === 'ArrowLeft') reject(0)
-    else if (e.shiftKey && format === 'duel' && k === 'ArrowRight') reject(1)
-    else if (e.shiftKey && format === 'solo' && k === 'ArrowDown') reject(0)
+    if (k === ' ' && !e.shiftKey) choose('skipped', null, at)
     else if (format === 'solo' && (k === 'x' || k === 'X')) reject(0)
-    else if (e.shiftKey && k !== ' ') done = false
-    else if (k === ' ') choose('skipped', null, at)
-    else if (format === 'solo' && (k === 'ArrowUp' || k === 'k')) choose('liked', 0, at)
-    else if (format === 'solo' && (k === 'ArrowDown' || k === 'j')) choose('disliked', null, at)
-    else if (format === 'duel' && (k === 'ArrowLeft' || k === '1')) choose('selected', 0, at)
-    else if (format === 'duel' && (k === 'ArrowRight' || k === '2')) choose('selected', 1, at)
-    else if (format === 'quad' && ['1', '2', '3', '4'].includes(k)) choose('selected', Number(k) - 1, at)
-    else if (format !== 'solo' && k === '0') choose('none', null, at)
+    else if (format === 'solo' && k === 'ArrowUp') e.shiftKey ? reject(0) : choose('liked', 0, at)
+    else if (format === 'solo' && k === 'ArrowDown' && !e.shiftKey) choose('disliked', null, at)
+    else if (format !== 'solo' && slot !== undefined) e.shiftKey ? reject(slot) : choose('selected', slot, at)
     else done = false
     if (done) e.preventDefault()
   }
@@ -424,18 +424,15 @@
       {#each current.images as img, i (current.slate.candidates[i].imageId)}
         {@const chosen = flash?.slot === i}
         <div
-          class="slot"
+          class="slot s{i}"
           class:chosen={chosen && (flash?.kind === 'pick' || flash?.kind === 'yes')}
           class:lost={(flash?.kind === 'pick' && !chosen) || flash?.kind === 'no' || flash?.kind === 'none' || (flash?.kind === 'reject' && !chosen)}
           class:rejected={chosen && flash?.kind === 'reject'}
         >
           <div class="pic" use:put={img}></div>
-          {#if hints && !flash}
-            {#if format === 'duel'}
-              <span class="hint {i === 0 ? 'left' : 'right'}">{i === 0 ? '← 1' : '2 →'}</span>
-            {:else if format === 'quad'}
-              <span class="hint corner">{i + 1}</span>
-            {/if}
+          {#if hints && !flash && format !== 'solo'}
+            {@const arrow = format === 'duel' ? ARROW_OF[i * 3] : ARROW_OF[i]}
+            <span class="hint at{ARROW_OF.indexOf(arrow)}">{arrow}</span>
           {/if}
           {#if flash?.kind === 'reject' && chosen}
             <span class="stamp">
@@ -452,10 +449,9 @@
       {#if flash?.kind === 'skip'}<span class="mark skip">skip</span>{/if}
       {#if hints && !flash}
         <span class="strip">
-          {#if format === 'solo'}↑ yes &nbsp;·&nbsp; ↓ no &nbsp;·&nbsp; space skip &nbsp;·&nbsp; x reject broken
-          {:else if format === 'duel'}← 1 left &nbsp;·&nbsp; 2 → right &nbsp;·&nbsp; 0 neither &nbsp;·&nbsp; space skip &nbsp;·&nbsp; shift+1/2 reject broken
-          {:else}1 – 4 that one &nbsp;·&nbsp; 0 none &nbsp;·&nbsp; space skip &nbsp;·&nbsp; shift+1–4 reject broken{/if}
-          &nbsp;·&nbsp; h hide
+          {#if format === 'solo'}↑ yes &nbsp;·&nbsp; ↓ no &nbsp;·&nbsp; shift+↑ or x reject
+          {:else}arrow picks &nbsp;·&nbsp; shift+arrow rejects that one{/if}
+          &nbsp;·&nbsp; space skip &nbsp;·&nbsp; h hide labels
         </span>
       {/if}
     {:else if waiting}
@@ -470,9 +466,8 @@
     {/if}
     {#if help}
       <aside class="keys">
-        {#if format === 'solo'}<p><b>↑ k</b> yes <b>↓ j</b> no <b>x</b> or <b>shift ↓</b> reject broken</p>{/if}
-        {#if format === 'duel'}<p><b>← 1</b> left <b>→ 2</b> right <b>0</b> neither <b>shift</b> + side reject that one</p>{/if}
-        {#if format === 'quad'}<p><b>1 2 / 3 4</b> that one <b>0</b> none <b>shift</b> + number reject that one</p>{/if}
+        {#if format === 'solo'}<p><b>↑</b> yes <b>↓</b> no <b>shift ↑</b> or <b>x</b> reject</p>{/if}
+        {#if format !== 'solo'}<p><b>arrow</b> pick that one <b>shift + arrow</b> reject that one</p>{/if}
         <p><b>space</b> skip <b>h</b> key labels <b>esc</b> finish <b>?</b> hide</p>
         <p class="small">
           {current?.slate.source === 'punctum' ? `recording to ${health?.judge}` : 'rehearsal — nothing is recorded'}
@@ -511,7 +506,7 @@
     {/if}
 
     <section class="formats">
-      {#each [['solo', 's', 'one picture', 'yes or no'], ['duel', 'd', 'two pictures', 'which one'], ['quad', 'q', 'four pictures', 'which one']] as [f, key, what, ask] (f)}
+      {#each [['solo', 's', 'one picture', 'yes or no'], ['duel', 'd', 'two pictures', 'which one'], ['quad', 'q', 'four pictures in a cross', 'which one']] as [f, key, what, ask] (f)}
         <button class:on={format === f} onclick={() => (format = f as Format)}>
           <span class="fname">{f}</span>
           <span class="fwhat">{what}, {ask}</span>
@@ -542,11 +537,10 @@
     <button class="go" disabled={!health?.pan.up} onclick={start}>begin <kbd>enter</kbd></button>
 
     <section class="keys-ref">
-      <p><b>solo</b> ↑ or k yes · ↓ or j no</p>
-      <p><b>duel</b> ← or 1 left · → or 2 right · 0 neither</p>
-      <p><b>quad</b> 1 2 3 4, read like a page · 0 none</p>
-      <p><b>reject</b> shift + the picture's key (x on solo): broken, blank or not a picture. Marks it rejected in Pan; that screen counts for nothing</p>
-      <p><b>always</b> space skip · h key labels · esc finish, back here · ? keys</p>
+      <p><b>pick</b> the arrow that points at it: ↑ yes or ↓ no on solo, ← → on duel, ← ↑ ↓ → on quad</p>
+      <p><b>reject</b> shift + that arrow (or x on solo): a misgeneration that should not be in the data. Marks it rejected in Pan; that screen counts for nothing</p>
+      <p><b>skip</b> space: cannot call it. Nothing is learned from that screen</p>
+      <p><b>always</b> esc finish, back here · h key labels · ? keys</p>
     </section>
 
     <section class="state">
@@ -757,8 +751,24 @@
   .stage.duel {
     grid-template: 1fr / 1fr 1fr;
   }
+  /* Quad is a cross, so each arrow points at its picture. Four equal boxes:
+     every box is one column wide and two rows tall, the side ones centred
+     on the middle line. Equal boxes keep it a fair fight: a picture shown
+     bigger looks more detailed, and would win for that alone. */
   .stage.quad {
-    grid-template: 1fr 1fr / 1fr 1fr;
+    grid-template: repeat(4, 1fr) / repeat(3, 1fr);
+  }
+  .quad .s0 {
+    grid-area: 2 / 1 / 4 / 2;
+  }
+  .quad .s1 {
+    grid-area: 1 / 2 / 3 / 3;
+  }
+  .quad .s2 {
+    grid-area: 3 / 2 / 5 / 3;
+  }
+  .quad .s3 {
+    grid-area: 2 / 3 / 4 / 4;
   }
   .slot {
     position: relative;
@@ -837,20 +847,30 @@
     font: 1.05rem/1.4 ui-monospace, Menlo, monospace;
     pointer-events: none;
   }
-  .hint.left {
-    left: 50%;
-    transform: translateX(-50%);
-  }
-  .hint.right {
-    left: 50%;
-    transform: translateX(-50%);
-  }
-  .hint.corner {
-    top: 1.2vmin;
+  /* each label sits on the edge its arrow points to */
+  .hint.at0,
+  .hint.at3 {
     bottom: auto;
-    left: 1.2vmin;
-    font-size: 1.4rem;
-    padding: 0.05em 0.5em;
+    top: 50%;
+    transform: translateY(-50%);
+  }
+  .hint.at0 {
+    left: 0.6vmin;
+  }
+  .hint.at3 {
+    right: 0.6vmin;
+  }
+  .hint.at1,
+  .hint.at2 {
+    left: 50%;
+    transform: translateX(-50%);
+  }
+  .hint.at1 {
+    top: 0.6vmin;
+    bottom: auto;
+  }
+  .hint.at2 {
+    bottom: 0.6vmin;
   }
   .strip {
     position: fixed;

@@ -15,13 +15,20 @@ default `7r1pl3f0rc3/goodlux`), `--port`, `--no-open`.
 
 ## Keys
 
-| Screen | Keys |
-|---|---|
-| solo, one picture | `↑` or `k` yes, `↓` or `j` no |
-| duel, two pictures | `←` or `1` left, `→` or `2` right, `0` neither |
-| quad, four pictures | `1 2 3 4`, read like a page, `0` none |
-| reject a broken picture | `shift` with that picture's key (`shift+1`…`4`, `shift+←`/`→`); on solo `x` or `shift+↓` |
-| any | `space` skip, `h` hide or show the key labels, `esc` finish, `?` show the keys |
+One rule on every screen: **an arrow picks the picture it points at; shift with the same
+arrow rejects that picture; space skips.** Quad is laid out as a cross (left, top, bottom,
+right) so that every picture has an arrow, in four boxes of exactly the same size, so no
+picture looks better just for being shown bigger.
+
+| Screen | Pick | Reject | Skip |
+|---|---|---|---|
+| solo, one picture | `↑` yes, `↓` no | `shift+↑`, or `x` | `space` |
+| duel, two pictures | `←` `→` | `shift+←` `shift+→` | `space` |
+| quad, four in a cross | `←` `↑` `↓` `→` | `shift` + that arrow | `space` |
+
+`esc` finishes (it is shown in the top-right corner of every screen), `h` hides the key
+labels, `?` shows the keys. A **skip** is recorded as having happened, but punctumd learns
+nothing from it. There is no "none of these" key.
 
 On the setup screen, `s`, `d` and `q` choose the format and `enter` begins. `esc` is shown in
 the top-right corner of every screen, labels on or off.
