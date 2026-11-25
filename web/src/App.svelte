@@ -1,0 +1,628 @@
+<script lang="ts">
+  // Punctum's cockpit. Two screens: the setup, where words are allowed, and
+  // the trial, where nothing is on the screen but the pictures.
+  //
+  // Zero lag is the point. Slates are fetched ahead, and the pictures of the
+  // next three are downloaded and decoded before they are needed; the very
+  // element that was decoded is the one put on screen. The clock for
+  // decisionMilliseconds starts when the slate has been painted (two frames
+  // after it is put up) and stops at the keystroke's own timestamp.
+
+  import { onMount } from 'svelte'
+
+  type Cand = { imageId: string; mediaId: string; slotIndex: number; priorScore: number | null }
+  type Slate = {
+    samplingStrategy: string | null
+    stimulusId: string | null
+    candidates: Cand[]
+    source: 'punctum' | 'rehearsal'
+    images?: Promise<HTMLImageElement[]>
+  }
+  type Format = 'solo' | 'duel' | 'quad'
+  type Health = {
+    judge: string
+    punctum: { up: boolean; version: string | null; queue: boolean; error: string | null }
+    pan: { up: boolean; version: string | null; error: string | null }
+  }
+  type Store = { id: string }
+  type SetRow = { id: string; name: string; count: number }
+
+  const AHEAD = 3
+  const REFILL_BELOW = 6
+  const PENDING_KEY = 'punctum-ui.pending'
+
+  let health = $state<Health | null>(null)
+  let healthError = $state<string | null>(null)
+  let stores = $state<Store[]>([])
+  let sets = $state<SetRow[]>([])
+  let format = $state<Format>('duel')
+  let store = $state('')
+  let set = $state('')
+  let judging = $state(false)
+  let help = $state(false)
+  let current = $state.raw<{ slate: Slate; images: HTMLImageElement[] } | null>(null)
+  let waiting = $state(false)
+  let lastWhy = $state<string | null>(null)
+  let recorded = $state(0)
+  let rehearsed = $state(0)
+  let failing = $state<string | null>(null)
+  let pending = $state<object[]>(loadPending())
+
+  let buffer: Slate[] = []
+  let fetching = false
+  let t0: number | null = null
+  let runId = ''
+  let epoch = 0 // bumped on every start, so a late fetch from an old sitting is dropped
+
+  function loadPending(): object[] {
+    try {
+      return JSON.parse(localStorage.getItem(PENDING_KEY) ?? '[]')
+    } catch {
+      return []
+    }
+  }
+  function savePending() {
+    try {
+      localStorage.setItem(PENDING_KEY, JSON.stringify(pending))
+    } catch {
+      /* the in-memory queue still holds them */
+    }
+  }
+
+  async function json<T>(url: string, init?: RequestInit): Promise<T> {
+    const r = await fetch(url, init)
+    const body = await r.json().catch(() => null)
+    if (!r.ok) throw Object.assign(new Error(body?.error ?? `${r.status}`), { status: r.status })
+    return body as T
+  }
+
+  async function poll() {
+    try {
+      health = await json<Health>('/api/health')
+      healthError = null
+    } catch (e) {
+      healthError = (e as Error).message
+    }
+  }
+
+  async function loadStores() {
+    try {
+      stores = await json<Store[]>('/api/stores')
+    } catch {
+      stores = []
+    }
+  }
+
+  $effect(() => {
+    const s = store
+    set = ''
+    sets = []
+    if (!s) return
+    json<SetRow[]>(`/api/sets?store=${encodeURIComponent(s)}`)
+      .then((rows) => {
+        if (store === s) sets = rows
+      })
+      .catch(() => {})
+  })
+
+  function decode(slate: Slate): Promise<HTMLImageElement[]> {
+    slate.images ??= Promise.all(
+      slate.candidates.map(async (c) => {
+        const img = new Image()
+        img.src = `/media/${c.mediaId}`
+        img.alt = ''
+        img.draggable = false
+        try {
+          await img.decode()
+        } catch {
+          /* a broken picture still takes its slot; the judge can skip it */
+        }
+        return img
+      }),
+    )
+    return slate.images
+  }
+
+  async function refill() {
+    if (fetching || buffer.length >= REFILL_BELOW) return
+    fetching = true
+    const mine = epoch
+    try {
+      const q = new URLSearchParams({ format, limit: '20' })
+      if (store) q.set('panStore', store)
+      if (set) q.set('setId', set)
+      const r = await json<{ source: 'punctum' | 'rehearsal'; why?: string; slates: Slate[] }>(`/api/queue?${q}`)
+      if (mine !== epoch) return
+      lastWhy = r.why ?? null
+      for (const s of r.slates) buffer.push({ ...s, source: r.source })
+    } catch (e) {
+      lastWhy = (e as Error).message
+    } finally {
+      fetching = false
+    }
+    if (mine === epoch) {
+      buffer.slice(0, AHEAD).forEach(decode)
+      if (!current) void advance()
+    }
+  }
+
+  async function advance() {
+    t0 = null
+    const next = buffer.shift()
+    void refill()
+    if (!next) {
+      current = null
+      waiting = true
+      return
+    }
+    buffer.slice(0, AHEAD).forEach(decode)
+    const mine = epoch
+    const images = await decode(next)
+    if (mine !== epoch) return
+    waiting = false
+    current = { slate: next, images }
+    requestAnimationFrame(() =>
+      requestAnimationFrame(() => {
+        if (current?.slate === next) t0 = performance.now()
+      }),
+    )
+  }
+
+  function start() {
+    epoch++
+    buffer = []
+    current = null
+    t0 = null
+    const d = new Date()
+    const pad = (n: number) => String(n).padStart(2, '0')
+    runId = `run-${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`
+    judging = true
+    waiting = true
+    void refill()
+  }
+
+  function stop() {
+    epoch++
+    judging = false
+    help = false
+    current = null
+    buffer = []
+    void poll()
+  }
+
+  function choose(outcome: string, winner: number | null, at: number) {
+    if (!current || t0 === null) return
+    const { slate } = current
+    const body: Record<string, unknown> = {
+      axisId: 'punctum',
+      runId,
+      trialFormat: format,
+      trialOutcome: outcome,
+      candidates: slate.candidates.map((c) => ({ imageId: c.imageId, slotIndex: c.slotIndex, priorScore: c.priorScore })),
+      decisionMilliseconds: Math.max(0, Math.round(at - t0)),
+    }
+    if (winner !== null) body.winnerId = slate.candidates[winner].imageId
+    if (slate.samplingStrategy) body.samplingStrategy = slate.samplingStrategy
+    if (slate.stimulusId) body.stimulusId = slate.stimulusId
+    if (slate.source === 'punctum') {
+      pending = [...pending, body]
+      savePending()
+      void send()
+    } else {
+      rehearsed++
+    }
+    void advance()
+  }
+
+  let sending = false
+  async function send() {
+    if (sending) return
+    sending = true
+    while (pending.length) {
+      try {
+        await json('/api/trials', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify(pending[0]),
+        })
+        pending = pending.slice(1)
+        savePending()
+        recorded++
+        failing = null
+      } catch (e) {
+        failing = (e as Error).message
+        // A 400 is punctumd refusing this one trial; holding it would block
+        // every trial after it. (A 404 means the judge's store is missing,
+        // and anything else may pass, so those are retried.)
+        if ((e as { status?: number }).status === 400) {
+          console.warn('punctumd refused a trial', failing, pending[0])
+          pending = pending.slice(1)
+          savePending()
+          continue
+        }
+        await new Promise((r) => setTimeout(r, 3000))
+      }
+    }
+    sending = false
+  }
+
+  function onkey(e: KeyboardEvent) {
+    if (e.metaKey || e.ctrlKey || e.altKey) return
+    if (!judging) {
+      const tag = (e.target as HTMLElement)?.tagName
+      if (tag === 'SELECT') return
+      if (e.key === 's') format = 'solo'
+      else if (e.key === 'd') format = 'duel'
+      else if (e.key === 'q') format = 'quad'
+      else if (e.key === 'Enter' && health?.pan.up) start()
+      else return
+      e.preventDefault()
+      return
+    }
+    if (e.key === 'Escape') return stop()
+    if (e.key === '?') {
+      help = !help
+      return
+    }
+    if (e.repeat || t0 === null || !current) return
+    const k = e.key
+    const at = e.timeStamp
+    let done = true
+    if (k === ' ') choose('skipped', null, at)
+    else if (format === 'solo' && (k === 'ArrowUp' || k === 'k')) choose('liked', 0, at)
+    else if (format === 'solo' && (k === 'ArrowDown' || k === 'j')) choose('disliked', null, at)
+    else if (format === 'duel' && (k === 'ArrowLeft' || k === '1')) choose('selected', 0, at)
+    else if (format === 'duel' && (k === 'ArrowRight' || k === '2')) choose('selected', 1, at)
+    else if (format === 'quad' && ['1', '2', '3', '4'].includes(k)) choose('selected', Number(k) - 1, at)
+    else if (format !== 'solo' && k === '0') choose('none', null, at)
+    else done = false
+    if (done) e.preventDefault()
+  }
+
+  function put(node: HTMLElement, img: HTMLImageElement) {
+    node.replaceChildren(img)
+    return {
+      update(next: HTMLImageElement) {
+        node.replaceChildren(next)
+      },
+    }
+  }
+
+  onMount(() => {
+    void poll()
+    void loadStores()
+    if (pending.length) void send()
+    const iv = setInterval(() => {
+      if (!judging) void poll()
+    }, 10000)
+    return () => clearInterval(iv)
+  })
+
+  const recording = $derived(!!health?.punctum.up && health.punctum.queue)
+  const dot = $derived(
+    failing && pending.length ? 'fail' : current?.slate.source === 'punctum' ? 'rec' : 'rehearse',
+  )
+</script>
+
+<svelte:window onkeydown={onkey} />
+
+{#if judging}
+  <main class="stage {format}" class:help>
+    <span class="dot {dot}" title=""></span>
+    {#if current}
+      {#each current.images as img, i (current.slate.candidates[i].imageId)}
+        <div class="slot" use:put={img}></div>
+      {/each}
+    {:else if waiting}
+      <span class="wait"></span>
+    {/if}
+    {#if help}
+      <aside class="keys">
+        {#if format === 'solo'}<p><b>↑ k</b> yes <b>↓ j</b> no</p>{/if}
+        {#if format === 'duel'}<p><b>← 1</b> left <b>→ 2</b> right <b>0</b> neither</p>{/if}
+        {#if format === 'quad'}<p><b>1 2 / 3 4</b> that one <b>0</b> none</p>{/if}
+        <p><b>space</b> skip <b>esc</b> stop <b>?</b> hide</p>
+        <p class="small">
+          {current?.slate.source === 'punctum' ? `recording to ${health?.judge}` : 'rehearsal — nothing is recorded'}
+          {#if pending.length} · {pending.length} waiting to send{/if}
+          {#if failing} · {failing}{/if}
+        </p>
+      </aside>
+    {/if}
+  </main>
+{:else}
+  <main class="setup">
+    <h1>punctum</h1>
+
+    <section class="formats">
+      {#each [['solo', 's', 'one picture', 'yes or no'], ['duel', 'd', 'two pictures', 'which one'], ['quad', 'q', 'four pictures', 'which one']] as [f, key, what, ask] (f)}
+        <button class:on={format === f} onclick={() => (format = f as Format)}>
+          <span class="fname">{f}</span>
+          <span class="fwhat">{what}, {ask}</span>
+          <kbd>{key}</kbd>
+        </button>
+      {/each}
+    </section>
+
+    <section class="filters">
+      <label>
+        <span>from</span>
+        <select bind:value={store}>
+          <option value="">every squaddie</option>
+          {#each stores as s (s.id)}<option value={s.id}>{s.id.split('/')[1]}</option>{/each}
+        </select>
+      </label>
+      {#if store}
+        <label>
+          <span>set</span>
+          <select bind:value={set}>
+            <option value="">all of it</option>
+            {#each sets as s (s.id)}<option value={s.id}>{s.name} · {s.count}</option>{/each}
+          </select>
+        </label>
+      {/if}
+    </section>
+
+    <button class="go" disabled={!health?.pan.up} onclick={start}>begin <kbd>enter</kbd></button>
+
+    <section class="keys-ref">
+      <p><b>solo</b> ↑ or k yes · ↓ or j no</p>
+      <p><b>duel</b> ← or 1 left · → or 2 right · 0 neither</p>
+      <p><b>quad</b> 1 2 3 4, read like a page · 0 none</p>
+      <p><b>always</b> space skip · esc back here · ? keys</p>
+    </section>
+
+    <section class="state">
+      {#if healthError}
+        <p class="bad">punctum-ui's own server is not answering: {healthError}</p>
+      {:else if health}
+        <p class:bad={!health.pan.up}>
+          pand {health.pan.up ? `up${health.pan.version ? ` · ${health.pan.version}` : ''}` : 'down — no pictures'}
+        </p>
+        <p class:bad={!health.punctum.up}>
+          punctumd {health.punctum.up ? `up${health.punctum.version ? ` · ${health.punctum.version}` : ''}` : 'down'}
+        </p>
+        <p class="mode" class:rec={recording}>
+          {recording
+            ? `choices are recorded to ${health.judge}`
+            : 'rehearsal: random pictures from pand, nothing is recorded until punctumd serves a queue'}
+        </p>
+      {/if}
+      {#if recorded || rehearsed || pending.length}
+        <p class="small">
+          this sitting: {recorded} recorded{rehearsed ? ` · ${rehearsed} rehearsed` : ''}{pending.length ? ` · ${pending.length} waiting to send` : ''}
+        </p>
+      {/if}
+      {#if lastWhy && !recording}<p class="small">{lastWhy}</p>{/if}
+    </section>
+  </main>
+{/if}
+
+<style>
+  :global(html, body) {
+    margin: 0;
+    height: 100%;
+    background: #fff;
+    color: #000;
+    font-family: 'American Typewriter', 'Courier New', monospace;
+  }
+  :global(body:has(.stage)) {
+    background: #141414;
+    cursor: none;
+  }
+  kbd {
+    font-family: ui-monospace, Menlo, monospace;
+    font-size: 0.75em;
+    border: 1px solid currentColor;
+    padding: 0 0.35em;
+    opacity: 0.6;
+  }
+
+  /* ---- setup ---- */
+  .setup {
+    max-width: 44rem;
+    margin: 0 auto;
+    padding: 12vh 1.5rem 4rem;
+  }
+  h1 {
+    font-size: 3.2rem;
+    font-weight: normal;
+    letter-spacing: 0.02em;
+    margin: 0 0 3rem;
+  }
+  .formats {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 0;
+    border: 1px solid #000;
+  }
+  .formats button {
+    font: inherit;
+    background: #fff;
+    color: #000;
+    border: 0;
+    border-right: 1px solid #000;
+    padding: 1.1rem 1rem;
+    text-align: left;
+    cursor: pointer;
+    display: grid;
+    gap: 0.3rem;
+  }
+  .formats button:last-child {
+    border-right: 0;
+  }
+  .formats button.on {
+    background: #000;
+    color: #fff;
+  }
+  .fname {
+    font-size: 1.4rem;
+  }
+  .fwhat {
+    font-size: 0.85rem;
+    opacity: 0.75;
+  }
+  .formats kbd {
+    justify-self: start;
+    margin-top: 0.4rem;
+  }
+  .filters {
+    display: flex;
+    gap: 2rem;
+    margin: 2rem 0;
+    flex-wrap: wrap;
+  }
+  .filters label {
+    display: flex;
+    gap: 0.75rem;
+    align-items: baseline;
+  }
+  .filters span {
+    font-size: 0.85rem;
+    opacity: 0.6;
+  }
+  select {
+    font: inherit;
+    background: #fff;
+    color: #000;
+    border: 0;
+    border-bottom: 1px solid #000;
+    padding: 0.2rem 0;
+    max-width: 18rem;
+  }
+  .go {
+    font: inherit;
+    font-size: 1.3rem;
+    background: #000;
+    color: #fff;
+    border: 0;
+    padding: 0.8rem 1.6rem;
+    cursor: pointer;
+  }
+  .go:disabled {
+    opacity: 0.3;
+    cursor: default;
+  }
+  .keys-ref {
+    margin-top: 3rem;
+    font-size: 0.9rem;
+    line-height: 1.7;
+  }
+  .keys-ref p,
+  .state p {
+    margin: 0;
+  }
+  .keys-ref b {
+    display: inline-block;
+    width: 4.5rem;
+    font-weight: normal;
+    opacity: 0.55;
+  }
+  .state {
+    margin-top: 2.5rem;
+    padding-top: 1rem;
+    border-top: 1px solid #000;
+    font-size: 0.85rem;
+    line-height: 1.7;
+  }
+  .bad {
+    color: #c00;
+  }
+  .mode.rec::before {
+    content: '● ';
+  }
+  .small {
+    font-size: 0.78rem;
+    opacity: 0.6;
+  }
+
+  /* ---- the trial: pictures and nothing else ---- */
+  .stage {
+    position: fixed;
+    inset: 0;
+    display: grid;
+    gap: 1.2vmin;
+    padding: 1.2vmin;
+    box-sizing: border-box;
+  }
+  .stage.solo {
+    grid-template: 1fr / 1fr;
+  }
+  .stage.duel {
+    grid-template: 1fr / 1fr 1fr;
+  }
+  .stage.quad {
+    grid-template: 1fr 1fr / 1fr 1fr;
+  }
+  .slot {
+    min-width: 0;
+    min-height: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .slot :global(img) {
+    max-width: 100%;
+    max-height: 100%;
+    object-fit: contain;
+    user-select: none;
+  }
+  .dot {
+    position: fixed;
+    top: 8px;
+    left: 8px;
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    z-index: 2;
+  }
+  .dot.rec {
+    background: #3a3a3a;
+  }
+  .dot.rehearse {
+    border: 1px solid #3a3a3a;
+    box-sizing: border-box;
+  }
+  .dot.fail {
+    background: #a00;
+  }
+  .wait {
+    position: fixed;
+    top: 50%;
+    left: 50%;
+    width: 6px;
+    height: 6px;
+    margin: -3px;
+    border-radius: 50%;
+    background: #3a3a3a;
+    animation: breathe 1.6s ease-in-out infinite;
+  }
+  @keyframes breathe {
+    50% {
+      opacity: 0.2;
+    }
+  }
+  .keys {
+    position: fixed;
+    bottom: 1.5rem;
+    left: 50%;
+    transform: translateX(-50%);
+    background: rgba(0, 0, 0, 0.85);
+    color: #ddd;
+    padding: 0.8rem 1.2rem;
+    font-size: 0.9rem;
+    line-height: 1.7;
+    z-index: 3;
+  }
+  .keys p {
+    margin: 0;
+  }
+  .keys b {
+    font-weight: normal;
+    color: #fff;
+    margin: 0 0.3rem 0 0.9rem;
+  }
+  .keys b:first-child {
+    margin-left: 0;
+  }
+</style>
