@@ -31,7 +31,7 @@ picture looks better just for being shown bigger.
 labels, `?` shows the keys. A **skip** is recorded as having happened, but punctumd learns
 nothing from it. There is no "none of these" key.
 
-On the setup screen, `s`, `d` and `q` choose the format and `enter` begins. `esc` is shown in
+On the setup screen, `s`, `d`, `t` and `q` choose the format and `enter` begins. `esc` is shown in
 the top-right corner of every screen, labels on or off.
 
 After each choice the screen flickers for about a tenth of a second with the choice marked: a
