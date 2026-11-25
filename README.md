@@ -20,9 +20,13 @@ default `7r1pl3f0rc3/goodlux`), `--port`, `--no-open`.
 | solo, one picture | `↑` or `k` yes, `↓` or `j` no |
 | duel, two pictures | `←` or `1` left, `→` or `2` right, `0` neither |
 | quad, four pictures | `1 2 3 4`, read like a page, `0` none |
-| any | `space` skip, `esc` back to the setup, `?` show the keys |
+| any | `space` skip, `h` hide or show the key labels, `esc` back to the setup, `?` show the keys |
 
 On the setup screen, `s`, `d` and `q` choose the format and `enter` begins.
+
+After each choice the screen stays up for a quarter of a second with the choice marked: a
+white frame and a tick on the picture you picked (the others dimmed), a red cross for no or
+none, and the word skip for a skip. That moment is not counted in the decision time.
 
 ## What is recorded
 

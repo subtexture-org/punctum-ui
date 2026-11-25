@@ -28,6 +28,9 @@
   type SetRow = { id: string; name: string; count: number }
 
   const AHEAD = 3
+  /** How long the chosen screen stays up with its mark before the next one. */
+  const FLASH_MS = 260
+  const HINTS_KEY = 'punctum-ui.hints'
   const REFILL_BELOW = 6
   const PENDING_KEY = 'punctum-ui.pending'
 
@@ -47,6 +50,17 @@
   let rehearsed = $state(0)
   let failing = $state<string | null>(null)
   let pending = $state<object[]>(loadPending())
+  /** What was just chosen, drawn over the screen it was chosen on. */
+  let flash = $state.raw<{ kind: 'pick' | 'yes' | 'no' | 'none' | 'skip'; slot: number | null } | null>(null)
+  let hints = $state(loadHints())
+
+  function loadHints(): boolean {
+    try {
+      return localStorage.getItem(HINTS_KEY) !== 'off'
+    } catch {
+      return true
+    }
+  }
 
   let buffer: Slate[] = []
   let fetching = false
@@ -183,6 +197,7 @@
 
   function stop() {
     epoch++
+    flash = null
     judging = false
     help = false
     current = null
@@ -211,7 +226,21 @@
     } else {
       rehearsed++
     }
-    void advance()
+    // Hold this screen just long enough to show the choice. The clock is
+    // already stopped (t0 is cleared), and the next screen's clock starts
+    // only once it is painted, so the hold is never counted.
+    t0 = null
+    flash = {
+      kind:
+        outcome === 'selected' ? 'pick' : outcome === 'liked' ? 'yes' : outcome === 'disliked' ? 'no' : outcome === 'none' ? 'none' : 'skip',
+      slot: winner,
+    }
+    const mine = epoch
+    setTimeout(() => {
+      if (mine !== epoch) return
+      flash = null
+      void advance()
+    }, FLASH_MS)
   }
 
   let sending = false
@@ -264,6 +293,15 @@
       help = !help
       return
     }
+    if (e.key === 'h') {
+      hints = !hints
+      try {
+        localStorage.setItem(HINTS_KEY, hints ? 'on' : 'off')
+      } catch {
+        /* stays for this sitting */
+      }
+      return
+    }
     if (e.repeat || t0 === null || !current) return
     const k = e.key
     const at = e.timeStamp
@@ -311,8 +349,36 @@
     <span class="dot {dot}" title=""></span>
     {#if current}
       {#each current.images as img, i (current.slate.candidates[i].imageId)}
-        <div class="slot" use:put={img}></div>
+        {@const chosen = flash?.slot === i}
+        <div
+          class="slot"
+          class:chosen={chosen && (flash?.kind === 'pick' || flash?.kind === 'yes')}
+          class:lost={(flash?.kind === 'pick' && !chosen) || flash?.kind === 'no' || flash?.kind === 'none'}
+        >
+          <div class="pic" use:put={img}></div>
+          {#if hints && !flash}
+            {#if format === 'duel'}
+              <span class="hint {i === 0 ? 'left' : 'right'}">{i === 0 ? '← 1' : '2 →'}</span>
+            {:else if format === 'quad'}
+              <span class="hint corner">{i + 1}</span>
+            {/if}
+          {/if}
+          {#if flash && (chosen || flash.kind === 'no' || flash.kind === 'none')}
+            <span class="mark {flash.kind === 'no' || flash.kind === 'none' ? 'x' : 'tick'}">
+              {flash.kind === 'no' || flash.kind === 'none' ? '✕' : '✓'}
+            </span>
+          {/if}
+        </div>
       {/each}
+      {#if flash?.kind === 'skip'}<span class="mark skip">skip</span>{/if}
+      {#if hints && !flash}
+        <span class="strip">
+          {#if format === 'solo'}↑ yes &nbsp;·&nbsp; ↓ no &nbsp;·&nbsp; space skip
+          {:else if format === 'duel'}← 1 left &nbsp;·&nbsp; 2 → right &nbsp;·&nbsp; 0 neither &nbsp;·&nbsp; space skip
+          {:else}1 – 4 that one &nbsp;·&nbsp; 0 none &nbsp;·&nbsp; space skip{/if}
+          &nbsp;·&nbsp; h hide
+        </span>
+      {/if}
     {:else if waiting}
       <span class="wait"></span>
     {/if}
@@ -321,7 +387,7 @@
         {#if format === 'solo'}<p><b>↑ k</b> yes <b>↓ j</b> no</p>{/if}
         {#if format === 'duel'}<p><b>← 1</b> left <b>→ 2</b> right <b>0</b> neither</p>{/if}
         {#if format === 'quad'}<p><b>1 2 / 3 4</b> that one <b>0</b> none</p>{/if}
-        <p><b>space</b> skip <b>esc</b> stop <b>?</b> hide</p>
+        <p><b>space</b> skip <b>h</b> key labels <b>esc</b> stop <b>?</b> hide</p>
         <p class="small">
           {current?.slate.source === 'punctum' ? `recording to ${health?.judge}` : 'rehearsal — nothing is recorded'}
           {#if pending.length} · {pending.length} waiting to send{/if}
@@ -369,7 +435,7 @@
       <p><b>solo</b> ↑ or k yes · ↓ or j no</p>
       <p><b>duel</b> ← or 1 left · → or 2 right · 0 neither</p>
       <p><b>quad</b> 1 2 3 4, read like a page · 0 none</p>
-      <p><b>always</b> space skip · esc back here · ? keys</p>
+      <p><b>always</b> space skip · h key labels · esc back here · ? keys</p>
     </section>
 
     <section class="state">
@@ -555,17 +621,107 @@
     grid-template: 1fr 1fr / 1fr 1fr;
   }
   .slot {
+    position: relative;
     min-width: 0;
     min-height: 0;
+  }
+  .pic {
+    position: absolute;
+    inset: 0;
     display: flex;
     align-items: center;
     justify-content: center;
   }
-  .slot :global(img) {
+  .pic :global(img) {
     max-width: 100%;
     max-height: 100%;
     object-fit: contain;
     user-select: none;
+    transition: opacity 0.08s;
+  }
+  /* the choice, unmistakable for a quarter second */
+  .chosen .pic :global(img) {
+    outline: 8px solid #fff;
+    outline-offset: -8px;
+  }
+  .lost .pic :global(img) {
+    opacity: 0.22;
+  }
+  .mark {
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    transform: translate(-50%, -50%);
+    width: 22vmin;
+    height: 22vmin;
+    border-radius: 50%;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font: 14vmin/1 system-ui, sans-serif;
+    pointer-events: none;
+    z-index: 2;
+    animation: pop 0.26s ease-out;
+  }
+  .mark.tick {
+    background: #fff;
+    color: #000;
+  }
+  .mark.x {
+    background: rgba(0, 0, 0, 0.75);
+    color: #e0604f;
+    border: 3px solid #e0604f;
+  }
+  .mark.skip {
+    position: fixed;
+    width: auto;
+    height: auto;
+    border-radius: 0;
+    padding: 0.4em 1em;
+    background: rgba(0, 0, 0, 0.75);
+    color: #ccc;
+    font: 5vmin/1 'American Typewriter', 'Courier New', monospace;
+  }
+  @keyframes pop {
+    from {
+      transform: translate(-50%, -50%) scale(0.7);
+      opacity: 0.4;
+    }
+  }
+  .hint {
+    position: absolute;
+    bottom: 1.2vmin;
+    padding: 0.15em 0.6em;
+    background: rgba(0, 0, 0, 0.55);
+    color: rgba(255, 255, 255, 0.75);
+    font: 1.05rem/1.4 ui-monospace, Menlo, monospace;
+    pointer-events: none;
+  }
+  .hint.left {
+    left: 50%;
+    transform: translateX(-50%);
+  }
+  .hint.right {
+    left: 50%;
+    transform: translateX(-50%);
+  }
+  .hint.corner {
+    top: 1.2vmin;
+    bottom: auto;
+    left: 1.2vmin;
+    font-size: 1.4rem;
+    padding: 0.05em 0.5em;
+  }
+  .strip {
+    position: fixed;
+    bottom: 0;
+    left: 50%;
+    transform: translateX(-50%);
+    padding: 0.2em 1em;
+    color: rgba(255, 255, 255, 0.45);
+    font: 0.8rem/1.6 ui-monospace, Menlo, monospace;
+    white-space: nowrap;
+    pointer-events: none;
   }
   .dot {
     position: fixed;
