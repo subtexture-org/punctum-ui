@@ -24,6 +24,7 @@ picture looks better just for being shown bigger.
 |---|---|---|---|
 | solo, one picture | `↑` yes, `↓` no | `shift+↑`, or `x` | `space` |
 | duel, two pictures | `←` `→` | `shift+←` `shift+→` | `space` |
+| trio, three in a row | `←` `↑` (middle) `→` | `shift` + that arrow | `space` |
 | quad, four in a cross | `←` `↑` `↓` `→` | `shift` + that arrow | `space` |
 
 `esc` finishes (it is shown in the top-right corner of every screen), `h` hides the key

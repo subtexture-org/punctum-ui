@@ -18,7 +18,7 @@
     source: 'punctum' | 'rehearsal'
     images?: Promise<HTMLImageElement[]>
   }
-  type Format = 'solo' | 'duel' | 'quad'
+  type Format = 'solo' | 'duel' | 'trio' | 'quad'
   type Health = {
     judge: string
     punctum: { up: boolean; version: string | null; queue: boolean; error: string | null }
@@ -38,9 +38,12 @@
   const ARROW_SLOT: Record<Format, Record<string, number>> = {
     solo: {},
     duel: { ArrowLeft: 0, ArrowRight: 1 },
+    trio: { ArrowLeft: 0, ArrowUp: 1, ArrowRight: 2 },
     quad: { ArrowLeft: 0, ArrowUp: 1, ArrowDown: 2, ArrowRight: 3 },
   }
   const ARROW_OF = ['←', '↑', '↓', '→']
+  /** The arrow for each slot, per format; the inverse of ARROW_SLOT. */
+  const LABELS: Record<Format, string[]> = { solo: [], duel: ['←', '→'], trio: ['←', '↑', '→'], quad: ['←', '↑', '↓', '→'] }
   const REFILL_BELOW = 6
   const PENDING_KEY = 'punctum-ui.pending'
 
@@ -300,7 +303,7 @@
   /** punctumd's clean slate, slotted in among the ones already being
    * preloaded so it is decoded before its turn comes. */
   function useReplacement(s: Slate | null | undefined) {
-    if (!s || !judging || s.candidates.length !== { solo: 1, duel: 2, quad: 4 }[format]) return
+    if (!s || !judging || s.candidates.length !== { solo: 1, duel: 2, trio: 3, quad: 4 }[format]) return
     const slate: Slate = { ...s, source: 'punctum' }
     buffer.splice(Math.min(AHEAD - 1, buffer.length), 0, slate)
     void decode(slate)
@@ -348,6 +351,7 @@
       if (tag === 'SELECT') return
       if (e.key === 's') format = 'solo'
       else if (e.key === 'd') format = 'duel'
+      else if (e.key === 't') format = 'trio'
       else if (e.key === 'q') format = 'quad'
       else if (e.key === 'Enter' && health?.pan.up) start()
       else return
@@ -431,7 +435,7 @@
         >
           <div class="pic" use:put={img}></div>
           {#if hints && !flash && format !== 'solo'}
-            {@const arrow = format === 'duel' ? ARROW_OF[i * 3] : ARROW_OF[i]}
+            {@const arrow = LABELS[format][i]}
             <span class="hint at{ARROW_OF.indexOf(arrow)}">{arrow}</span>
           {/if}
           {#if flash?.kind === 'reject' && chosen}
@@ -506,7 +510,7 @@
     {/if}
 
     <section class="formats">
-      {#each [['solo', 's', 'one picture', 'yes or no'], ['duel', 'd', 'two pictures', 'which one'], ['quad', 'q', 'four pictures in a cross', 'which one']] as [f, key, what, ask] (f)}
+      {#each [['solo', 's', 'one picture', 'yes or no'], ['duel', 'd', 'two pictures', 'which one'], ['trio', 't', 'three pictures', 'which one'], ['quad', 'q', 'four pictures in a cross', 'which one']] as [f, key, what, ask] (f)}
         <button class:on={format === f} onclick={() => (format = f as Format)}>
           <span class="fname">{f}</span>
           <span class="fwhat">{what}, {ask}</span>
@@ -537,7 +541,7 @@
     <button class="go" disabled={!health?.pan.up} onclick={start}>begin <kbd>enter</kbd></button>
 
     <section class="keys-ref">
-      <p><b>pick</b> the arrow that points at it: ↑ yes or ↓ no on solo, ← → on duel, ← ↑ ↓ → on quad</p>
+      <p><b>pick</b> the arrow that points at it: ↑ yes or ↓ no on solo, ← → on duel, ← ↑ → on trio, ← ↑ ↓ → on quad</p>
       <p><b>reject</b> shift + that arrow (or x on solo): a misgeneration that should not be in the data. Marks it rejected in Pan; that screen counts for nothing</p>
       <p><b>skip</b> space: cannot call it. Nothing is learned from that screen</p>
       <p><b>always</b> esc finish, back here · h key labels · ? keys</p>
@@ -603,7 +607,7 @@
   }
   .formats {
     display: grid;
-    grid-template-columns: repeat(3, 1fr);
+    grid-template-columns: repeat(4, 1fr);
     gap: 0;
     border: 1px solid #000;
   }
@@ -755,6 +759,10 @@
      every box is one column wide and two rows tall, the side ones centred
      on the middle line. Equal boxes keep it a fair fight: a picture shown
      bigger looks more detailed, and would win for that alone. */
+  /* Trio: three equal boxes in a row; ↑ takes the middle one. */
+  .stage.trio {
+    grid-template: 1fr / repeat(3, 1fr);
+  }
   .stage.quad {
     grid-template: repeat(4, 1fr) / repeat(3, 1fr);
   }

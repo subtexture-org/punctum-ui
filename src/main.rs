@@ -243,6 +243,7 @@ fn per_slate(format: &str) -> Option<usize> {
     match format {
         "solo" => Some(1),
         "duel" => Some(2),
+        "trio" => Some(3),
         "quad" => Some(4),
         _ => None,
     }
@@ -262,7 +263,7 @@ fn media_id(iri: &str) -> Option<&str> {
 
 async fn queue(State(app): S, Query(q): Query<QueueQ>) -> Response {
     let Some(k) = per_slate(&q.format) else {
-        return bad("format must be solo, duel or quad");
+        return bad("format must be solo, duel, trio or quad");
     };
     let limit = q.limit.unwrap_or(20).clamp(1, 50);
     if let Some(s) = &q.pan_store {
