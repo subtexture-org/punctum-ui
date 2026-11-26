@@ -31,7 +31,11 @@ picture looks better just for being shown bigger.
 labels, `?` shows the keys. A **skip** is recorded as having happened, but punctumd learns
 nothing from it. There is no "none of these" key.
 
-On the setup screen, `s`, `d`, `t` and `q` choose the format and `enter` begins. `esc` is shown in
+On the setup screen, `s`, `d`, `t` and `q` choose the format and `enter` begins. Another app can
+open a sitting directly with an address such as
+`http://127.0.0.1:8883/?store=7r1pl3f0rc3/kira&set=archive-no-origin&format=solo&go=1`:
+`set` is the set's short name or full IRI, and without `go=1` the setup screen opens with
+the choices filled in. subtexture-ui's `punctum` button beside a set name uses this. `esc` is shown in
 the top-right corner of every screen, labels on or off.
 
 After each choice the screen flickers for about a tenth of a second with the choice marked: a

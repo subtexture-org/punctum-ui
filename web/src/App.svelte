@@ -8,7 +8,7 @@
   // decisionMilliseconds starts when the slate has been painted (two frames
   // after it is put up) and stops at the keystroke's own timestamp.
 
-  import { onMount } from 'svelte'
+  import { onMount, tick } from 'svelte'
 
   type Cand = { imageId: string; mediaId: string; slotIndex: number; priorScore: number | null }
   type Slate = {
@@ -129,9 +129,14 @@
     }
   }
 
+  /** A set named in the address (`?set=`), applied once its store is chosen,
+   * since choosing a store clears the set. */
+  let wantSet: string | null = null
+
   $effect(() => {
     const s = store
-    set = ''
+    set = wantSet ?? ''
+    wantSet = null
     sets = []
     if (!s) return
     json<SetRow[]>(`/api/sets?store=${encodeURIComponent(s)}`)
@@ -398,7 +403,28 @@
     }
   }
 
+  /** Another app can open a sitting directly: `/?store=org/store&set=name&format=solo&go=1`.
+   * `set` is the set's short name or its full IRI. `go` starts the sitting at once;
+   * without it the setup screen opens with the choices filled in. The address is
+   * cleared afterwards, so esc and a reload land on the setup screen. */
+  async function fromAddress() {
+    const q = new URLSearchParams(location.search)
+    if (![...q.keys()].length) return
+    const f = q.get('format')
+    if (f === 'solo' || f === 'duel' || f === 'trio' || f === 'quad') format = f
+    const s = q.get('store')
+    if (s && /^[\w.-]+\/[\w.-]+$/.test(s)) {
+      const name = q.get('set')
+      if (name) wantSet = name.includes('/') ? name : `https://repolex.ai/${s}/pan/ImageSet/${name}`
+      store = s
+    }
+    history.replaceState(null, '', location.pathname)
+    await tick()
+    if (q.get('go') === '1') start()
+  }
+
   onMount(() => {
+    void fromAddress()
     void poll()
     void loadStores()
     if (pending.length) void send()
