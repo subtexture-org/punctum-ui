@@ -86,6 +86,38 @@
   let runId = ''
   let epoch = 0 // bumped on every start, so a late fetch from an old sitting is dropped
 
+  /** Every picture rejected since the page opened, plus any reject still
+   * waiting to be sent. A slate with one of these on it never enters the
+   * buffer, however it arrives: a /queue fetch already in flight when the
+   * key was pressed, or one made before punctumd has received the reject
+   * (it waits behind earlier trials, or punctumd is down) (goodlux, 2026-11-27). */
+  const rejectedIds = new Set<string>()
+  for (const p of loadPending()) if (p.kind === 'reject' && p.body.imageId) rejectedIds.add(String(p.body.imageId))
+  /** The screens shown in this sitting, newest last. punctumd's queue does not
+   * know which screens punctum-ui is still holding or has just shown and not
+   * yet reported, so a refill can hand the same pair back; those are dropped. */
+  let shown: string[] = []
+  const SHOWN_KEEP = 40
+  const slateKey = (s: Slate) => s.candidates.map((c) => c.imageId).sort().join(' ')
+  const hasRejected = (s: Slate) => s.candidates.some((c) => rejectedIds.has(c.imageId))
+
+  /** Take fetched slates into the buffer, minus rejected pictures and repeats. */
+  function admit(slates: Slate[]) {
+    const clean = slates.filter((s) => !hasRejected(s))
+    const held = new Set([...buffer.map(slateKey), ...shown])
+    const fresh: Slate[] = []
+    for (const s of clean) {
+      const k = slateKey(s)
+      if (held.has(k)) continue
+      held.add(k)
+      fresh.push(s)
+    }
+    // A small set may truly have no new screen left. Rather than stall, take
+    // the repeats, but never the screen that is up right now.
+    const take = fresh.length || buffer.length ? fresh : clean.filter((s) => !current || slateKey(s) !== slateKey(current.slate))
+    buffer.push(...take)
+  }
+
   function loadPending(): Pending[] {
     try {
       const rows = JSON.parse(localStorage.getItem(PENDING_KEY) ?? '[]') as Record<string, unknown>[]
@@ -175,7 +207,7 @@
       const r = await json<{ source: 'punctum' | 'rehearsal'; why?: string; slates: Slate[] }>(`/api/queue?${q}`)
       if (mine !== epoch) return
       lastWhy = r.why ?? null
-      for (const s of r.slates) buffer.push({ ...s, source: r.source })
+      admit(r.slates.map((s) => ({ ...s, source: r.source })))
     } catch (e) {
       lastWhy = (e as Error).message
     } finally {
@@ -202,6 +234,8 @@
     if (mine !== epoch) return
     waiting = false
     current = { slate: next, images }
+    shown.push(slateKey(next))
+    if (shown.length > SHOWN_KEEP) shown = shown.slice(-SHOWN_KEEP)
     requestAnimationFrame(() =>
       requestAnimationFrame(() => {
         if (current?.slate === next) t0 = performance.now()
@@ -212,6 +246,7 @@
   function start() {
     epoch++
     buffer = []
+    shown = []
     current = null
     t0 = null
     const d = new Date()
@@ -282,8 +317,10 @@
     const cand = slate.candidates[slot]
     if (!cand) return
     t0 = null
-    // Any slate already fetched with this picture on it goes too.
-    buffer = buffer.filter((s) => !s.candidates.some((c) => c.imageId === cand.imageId))
+    // Any slate already fetched with this picture on it goes too, and so does
+    // any that arrives later.
+    rejectedIds.add(cand.imageId)
+    buffer = buffer.filter((s) => !hasRejected(s))
     if (slate.source === 'punctum') {
       const body: Record<string, unknown> = { imageId: cand.imageId, format }
       if (store) body.panStore = store
@@ -310,6 +347,7 @@
   function useReplacement(s: Slate | null | undefined) {
     if (!s || !judging || s.candidates.length !== { solo: 1, duel: 2, trio: 3, quad: 4 }[format]) return
     const slate: Slate = { ...s, source: 'punctum' }
+    if (hasRejected(slate)) return
     buffer.splice(Math.min(AHEAD - 1, buffer.length), 0, slate)
     void decode(slate)
   }
