@@ -15,7 +15,9 @@
 //!
 //! A picture that should not be judged at all is REJECTED (`/reject`):
 //! punctumd marks it rejected in Pan, drops it from the pool, records no
-//! trial, and hands back a clean slate to show instead.
+//! trial, and hands back a clean slate to show instead. A reject on a
+//! rehearsal slate is written to pand directly (`/pan-reject`), since the
+//! picture is just as bad whoever chose the slate.
 
 use axum::body::Body;
 use axum::extract::{Path, Query, State};
@@ -28,7 +30,7 @@ use rand::Rng;
 use rand::seq::SliceRandom;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -71,6 +73,9 @@ struct App {
     dist: PathBuf,
     /// Picture ids per store ("org/store"), and per set IRI, for rehearsal.
     lists: Mutex<HashMap<String, Cached>>,
+    /// Media ids rejected through this server since it started. The cached
+    /// lists above can be hours old, so rehearsal checks this as well.
+    rejected: Mutex<HashSet<String>>,
 }
 
 type S = State<Arc<App>>;
@@ -89,6 +94,7 @@ async fn main() {
         judge: a.judge.clone(),
         dist: a.dist.clone(),
         lists: Mutex::new(HashMap::new()),
+        rejected: Mutex::new(HashSet::new()),
     });
     let router = Router::new()
         .route("/api/health", get(health))
@@ -97,6 +103,7 @@ async fn main() {
         .route("/api/queue", get(queue))
         .route("/api/trials", post(trials))
         .route("/api/reject", post(reject))
+        .route("/api/pan-reject", post(pan_reject))
         .route("/media/{id}", get(media))
         .route("/media/{id}/thumbnail", get(thumb))
         .fallback(get(page))
@@ -237,6 +244,10 @@ struct QueueQ {
     pan_store: Option<String>,
     #[serde(default)]
     set_id: Option<String>,
+    /// Comma-separated media ids punctumd should leave out: pictures the page
+    /// already holds, has just shown, or has rejected.
+    #[serde(default)]
+    exclude_ids: Option<String>,
 }
 
 fn per_slate(format: &str) -> Option<usize> {
@@ -279,6 +290,13 @@ async fn queue(State(app): S, Query(q): Query<QueueQ>) -> Response {
     if let Some(s) = &q.set_id {
         url.push_str("&setId=");
         url.push_str(&s.replace('%', "%25").replace('&', "%26").replace('#', "%23").replace('?', "%3F"));
+    }
+    if let Some(ex) = &q.exclude_ids {
+        let ids: Vec<&str> = ex.split(',').filter(|id| valid_id(id)).collect();
+        if !ids.is_empty() {
+            url.push_str("&excludeIds=");
+            url.push_str(&ids.join(","));
+        }
     }
     let why = match get_json(&app, &url).await {
         Ok((200, v)) => {
@@ -364,7 +382,11 @@ async fn set_list(app: &App, store: &str, set: &str) -> Result<Arc<Vec<String>>,
     if !set.starts_with(&format!("{ROOT}{store}/pan/ImageSet/")) || set.contains(['>', '"', ' ', '\n']) {
         return Err("setId must be an image set address in the chosen store".into());
     }
-    let q = format!("PREFIX pan: <{PAN}> SELECT ?m WHERE {{ ?m pan:relatedToId <{set}> }}");
+    // Rejected pictures are never drawn, the same as punctumd's own queue.
+    let q = format!(
+        "PREFIX pan: <{PAN}> SELECT ?m WHERE {{ ?m pan:relatedToId <{set}> . \
+         FILTER NOT EXISTS {{ ?m pan:isRejected true }} }}"
+    );
     let rows = select(app, store, &q).await?;
     let ids: Vec<String> = rows.iter().filter_map(|b| media_id(b["m"]["value"].as_str()?).map(String::from)).collect();
     let l = Arc::new(ids);
@@ -396,6 +418,12 @@ async fn rehearsal(app: &App, k: usize, limit: usize, store: Option<&str>, set: 
             let lists = futures_util::future::join_all(ids.iter().map(|id| store_list(app, id))).await;
             ids.into_iter().zip(lists).filter_map(|(id, l)| Some((id, l.ok()?))).collect()
         }
+    };
+    let gone = app.rejected.lock().await.clone();
+    let pools: Vec<(String, Arc<Vec<String>>)> = if gone.is_empty() {
+        pools
+    } else {
+        pools.into_iter().map(|(s, l)| (s, Arc::new(l.iter().filter(|id| !gone.contains(*id)).cloned().collect()))).collect()
     };
     let total: usize = pools.iter().map(|(_, l)| l.len()).sum();
     if total < k {
@@ -472,6 +500,33 @@ async fn reject(State(app): S, Json(body): Json<Value>) -> Response {
             o.insert("replacementSlate".into(), slate);
         }
     }
+    (code, Json(v)).into_response()
+}
+
+/// A reject made on a rehearsal slate. punctumd did not choose that slate
+/// and may not be running, but the picture is still bad, so it is marked
+/// rejected in Pan directly: `pan:isRejected true`, the same fact punctumd
+/// writes (goodlux, 2026-11-27: a rejected picture is always left out).
+async fn pan_reject(State(app): S, Json(body): Json<Value>) -> Response {
+    let Some(image) = body.get("imageId").and_then(Value::as_str) else {
+        return bad("imageId is required");
+    };
+    let Some(id) = media_id(image).map(String::from) else {
+        return bad("imageId must be a Pan image address");
+    };
+    let at = image.trim_start_matches('<').trim_end_matches('>');
+    let enc: String = at.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-._~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect();
+    let url = format!("{}/pan/media/{enc}/set", app.pand);
+    let r = match app.http.post(&url).json(&json!({ "isRejected": true })).send().await {
+        Ok(r) => r,
+        Err(e) => return gateway(format!("pand is not answering: {e}")),
+    };
+    let code = StatusCode::from_u16(r.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
+    if code.is_success() {
+        app.rejected.lock().await.insert(id);
+        return Json(json!({ "rejectedInPan": true })).into_response();
+    }
+    let v = r.json::<Value>().await.unwrap_or(Value::Null);
     (code, Json(v)).into_response()
 }
 

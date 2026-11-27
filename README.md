@@ -35,7 +35,11 @@ On the setup screen, `s`, `d`, `t` and `q` choose the format and `enter` begins.
 open a sitting directly with an address such as
 `http://127.0.0.1:8883/?store=7r1pl3f0rc3/kira&set=archive-no-origin&format=solo&go=1`:
 `set` is the set's short name or full IRI, and without `go=1` the setup screen opens with
-the choices filled in. subtexture-ui's `punctum` button beside a set name uses this. `esc` is shown in
+the choices filled in. subtexture-ui's `solo` and `duel` buttons beside a set name use this.
+
+The set picker is a search box over the store's sets, since a squaddie can have thousands.
+Every word typed must appear in the name; `enter` in the box takes the first match. The list
+sorts z–a (set names open with their date, so newest first), a–z, or biggest first. `esc` is shown in
 the top-right corner of every screen, labels on or off.
 
 After each choice the screen flickers for about a tenth of a second with the choice marked: a
@@ -46,7 +50,15 @@ none, and the word skip for a skip. That moment is not counted in the decision t
 misgeneration. The picture is stamped REJECTED for a fifth of a second, and punctumd
 (`POST /punctum/{judge}/reject`) marks it rejected in its own Pan store, drops it from every
 future slate and records no trial for that screen. punctumd hands back a clean screen to
-show in its place, and any screen already fetched with that picture on it is thrown away.
+show in its place. A rejected picture never appears again: any screen already fetched with
+it is thrown away, and so is any that arrives later. On a rehearsal screen the picture is
+marked rejected in Pan directly, since it is just as bad whoever chose the screen.
+
+A screen showing the same pictures as one already lined up, or one of the last 40 shown,
+is dropped, because punctumd cannot know which screens punctum-ui is still holding.
+
+Move the mouse while judging and each picture shows its Pan address; click it to copy
+`<https://repolex.ai/org/store/pan/Image/id>`, for reporting a picture that behaves oddly.
 
 ## What is recorded
 
@@ -56,7 +68,8 @@ pictures were on screen to the keystroke. Slates come from punctumd's queue.
 When punctumd is down or has no queue, punctum-ui shows **rehearsal** slates instead:
 pictures drawn at random from pand. Rehearsal choices are not recorded. The small dot in
 the top-left corner tells you which you are in: filled means recorded, hollow means
-rehearsal, red means choices are waiting to be sent.
+rehearsal, red means choices are waiting to be sent. Beside it, `loading` means screens are
+on their way and `saving` means choices are being sent.
 
 Choices and rejects are kept in the browser until punctumd accepts them, so closing the tab
 or punctumd being down loses nothing. When you press `esc`, the setup screen says whether

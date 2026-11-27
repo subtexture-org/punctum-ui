@@ -64,7 +64,9 @@
   let failing = $state<string | null>(null)
   /** Trials and rejects not yet accepted by punctumd, oldest first. Kept in
    * the browser, so closing the tab or punctumd being down loses nothing. */
-  type Pending = { kind: 'trial' | 'reject'; runId: string; body: Record<string, unknown> }
+  /** `pan-reject` is a reject made on a rehearsal slate: punctumd did not
+   * choose it, so it goes to Pan directly. */
+  type Pending = { kind: 'trial' | 'reject' | 'pan-reject'; runId: string; body: Record<string, unknown> }
   let pending = $state<Pending[]>(loadPending())
   /** What was just chosen, drawn over the screen it was chosen on. */
   let flash = $state.raw<{ kind: 'pick' | 'yes' | 'no' | 'none' | 'skip' | 'reject'; slot: number | null } | null>(null)
@@ -81,7 +83,8 @@
   }
 
   let buffer: Slate[] = []
-  let fetching = false
+  /** Waiting on pand or punctumd for screens; shown as the busy mark. */
+  let fetching = $state(false)
   let t0: number | null = null
   let runId = ''
   let epoch = 0 // bumped on every start, so a late fetch from an old sitting is dropped
@@ -92,7 +95,7 @@
    * key was pressed, or one made before punctumd has received the reject
    * (it waits behind earlier trials, or punctumd is down) (goodlux, 2026-11-27). */
   const rejectedIds = new Set<string>()
-  for (const p of loadPending()) if (p.kind === 'reject' && p.body.imageId) rejectedIds.add(String(p.body.imageId))
+  for (const p of loadPending()) if (p.kind !== 'trial' && p.body.imageId) rejectedIds.add(String(p.body.imageId))
   /** The screens shown in this sitting, newest last. punctumd's queue does not
    * know which screens punctum-ui is still holding or has just shown and not
    * yet reported, so a refill can hand the same pair back; those are dropped. */
@@ -165,18 +168,69 @@
    * since choosing a store clears the set. */
   let wantSet: string | null = null
 
+  let setsLoading = $state(false)
   $effect(() => {
     const s = store
     set = wantSet ?? ''
     wantSet = null
     sets = []
+    setQuery = ''
     if (!s) return
+    setsLoading = true
     json<SetRow[]>(`/api/sets?store=${encodeURIComponent(s)}`)
       .then((rows) => {
         if (store === s) sets = rows
       })
       .catch(() => {})
+      .finally(() => {
+        if (store === s) setsLoading = false
+      })
   })
+
+  /** The set picker: a squaddie can have hundreds of sets, so it is a search
+   * box over a sorted list rather than a dropdown (goodlux, 2026-11-27). */
+  let setQuery = $state('')
+  /** Set names mostly open with their date (20260904-...), so z–a is newest
+   * first, and it is the default. */
+  let setSort = $state<'az' | 'za' | 'size'>('za')
+  const shownSets = $derived.by(() => {
+    const words = setQuery.toLowerCase().split(/\s+/).filter(Boolean)
+    const rows = sets.filter((s) => words.every((w) => s.name.toLowerCase().includes(w)))
+    const byName = (a: SetRow, b: SetRow) => a.name.localeCompare(b.name, undefined, { numeric: true })
+    return rows.sort((a, b) => (setSort === 'size' ? b.count - a.count || byName(a, b) : setSort === 'za' ? byName(b, a) : byName(a, b)))
+  })
+  const setName = $derived(sets.find((s) => s.id === set)?.name ?? (set ? set.split('/').pop() : ''))
+
+  /** The pointer is hidden while judging; moving the mouse brings it back for
+   * a moment, with a button on each picture that copies its Pan address. */
+  let pointer = $state(false)
+  let pointerTimer: ReturnType<typeof setTimeout> | undefined
+  function onmove() {
+    if (!judging) return
+    pointer = true
+    clearTimeout(pointerTimer)
+    pointerTimer = setTimeout(() => (pointer = false), 2500)
+  }
+  let copied = $state<string | null>(null)
+  async function copyIri(e: MouseEvent, iri: string) {
+    e.stopPropagation()
+    const text = `<${iri}>`
+    try {
+      await navigator.clipboard.writeText(text)
+    } catch {
+      const t = document.createElement('textarea')
+      t.value = text
+      document.body.appendChild(t)
+      t.select()
+      document.execCommand('copy')
+      t.remove()
+    }
+    copied = iri
+    setTimeout(() => {
+      if (copied === iri) copied = null
+    }, 1200)
+    onmove()
+  }
 
   function decode(slate: Slate): Promise<HTMLImageElement[]> {
     slate.images ??= Promise.all(
@@ -204,6 +258,15 @@
       const q = new URLSearchParams({ format, limit: '20' })
       if (store) q.set('panStore', store)
       if (set) q.set('setId', set)
+      // What punctumd cannot know yet: pictures lined up here, the one on
+      // screen, choices not yet sent, and rejects. It leaves them out at the
+      // source; admit() still checks, for a punctumd without excludeIds.
+      const media = (iri: unknown) => String(iri).split('/').pop() ?? ''
+      const ex = new Set<string>([...rejectedIds].map(media))
+      for (const s of [...buffer, ...(current ? [current.slate] : [])]) for (const c of s.candidates) ex.add(c.mediaId)
+      for (const p of pending) if (p.kind === 'trial') for (const c of p.body.candidates as { imageId: string }[]) ex.add(media(c.imageId))
+      ex.delete('')
+      if (ex.size) q.set('excludeIds', [...ex].slice(0, 300).join(','))
       const r = await json<{ source: 'punctum' | 'rehearsal'; why?: string; slates: Slate[] }>(`/api/queue?${q}`)
       if (mine !== epoch) return
       lastWhy = r.why ?? null
@@ -330,6 +393,11 @@
       void send()
       if (lastRun) lastRun = { ...lastRun, source: 'punctum', rejects: lastRun.rejects + 1 }
     } else {
+      // A bad picture is bad whoever chose the screen: Pan hears of it
+      // either way (goodlux, 2026-11-27).
+      pending = [...pending, { kind: 'pan-reject', runId, body: { imageId: cand.imageId } }]
+      savePending()
+      void send()
       rehearsed++
       if (lastRun) lastRun = { ...lastRun, rejects: lastRun.rejects + 1 }
     }
@@ -352,14 +420,15 @@
     void decode(slate)
   }
 
-  let sending = false
+  let sending = $state(false)
+  const ROUTE = { trial: '/api/trials', reject: '/api/reject', 'pan-reject': '/api/pan-reject' } as const
   async function send() {
     if (sending) return
     sending = true
     while (pending.length) {
       const job = pending[0]
       try {
-        const r = await json<{ replacementSlate?: Slate | null }>(job.kind === 'reject' ? '/api/reject' : '/api/trials', {
+        const r = await json<{ replacementSlate?: Slate | null }>(ROUTE[job.kind], {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
           body: JSON.stringify(job.body),
@@ -367,7 +436,7 @@
         pending = pending.slice(1)
         savePending()
         if (job.kind === 'trial') recorded++
-        else if (job.runId === runId && judging && job.body.format === format) useReplacement(r?.replacementSlate)
+        else if (job.kind === 'reject' && job.runId === runId && judging && job.body.format === format) useReplacement(r?.replacementSlate)
         failing = null
       } catch (e) {
         failing = (e as Error).message
@@ -392,6 +461,16 @@
     if (!judging) {
       const tag = (e.target as HTMLElement)?.tagName
       if (tag === 'SELECT') return
+      if (tag === 'INPUT') {
+        // Typing in the set search: enter takes the first match.
+        if (e.key === 'Enter' && shownSets.length) {
+          set = shownSets[0].id
+          setQuery = ''
+          ;(e.target as HTMLElement).blur()
+          e.preventDefault()
+        }
+        return
+      }
       if (e.key === 's') format = 'solo'
       else if (e.key === 'd') format = 'duel'
       else if (e.key === 't') format = 'trio'
@@ -483,11 +562,14 @@
   )
 </script>
 
-<svelte:window onkeydown={onkey} />
+<svelte:window onkeydown={onkey} onmousemove={onmove} />
 
 {#if judging}
-  <main class="stage {format}" class:help>
+  <main class="stage {format}" class:help class:pointer>
     <span class="dot {dot}" title=""></span>
+    {#if fetching || (sending && pending.length)}
+      <span class="busy" title={fetching ? 'fetching screens' : 'sending choices'}>{fetching ? 'loading' : 'saving'}</span>
+    {/if}
     {#if current}
       {#each current.images as img, i (current.slate.candidates[i].imageId)}
         {@const chosen = flash?.slot === i}
@@ -498,6 +580,17 @@
           class:rejected={chosen && flash?.kind === 'reject'}
         >
           <div class="pic" use:put={img}></div>
+          {#if pointer && !flash}
+            {@const iri = current.slate.candidates[i].imageId}
+            <button
+              class="iri"
+              class:done={copied === iri}
+              tabindex="-1"
+              title="copy <{iri}>"
+              onmousedown={(e) => e.preventDefault()}
+              onclick={(e) => copyIri(e, iri)}>{copied === iri ? 'copied' : `iri · ${iri.split('/').pop()}`}</button
+            >
+          {/if}
           {#if hints && !flash && format !== 'solo'}
             {@const arrow = LABELS[format][i]}
             <span class="hint at{ARROW_OF.indexOf(arrow)}">{arrow}</span>
@@ -505,7 +598,7 @@
           {#if flash?.kind === 'reject' && chosen}
             <span class="stamp">
               rejected
-              <small>{current.slate.source === 'punctum' ? 'out of Pan · screen discarded' : 'rehearsal · nothing sent'}</small>
+              <small>{current.slate.source === 'punctum' ? 'out of Pan · screen discarded' : 'out of Pan · rehearsal screen'}</small>
             </span>
           {:else if flash && (chosen || flash.kind === 'no' || flash.kind === 'none')}
             <span class="mark {flash.kind === 'no' || flash.kind === 'none' ? 'x' : 'tick'}">
@@ -554,8 +647,11 @@
       {@const words = [lastRun.choices ? plural(lastRun.choices, 'choice') : '', lastRun.rejects ? plural(lastRun.rejects, 'reject') : ''].filter(Boolean).join(' and ')}
       <section class="saved" class:busy={lastRunSending > 0} class:rehearsal={lastRun.source === 'rehearsal'}>
         {#if lastRun.source === 'rehearsal'}
-          <p class="big">Rehearsal finished. Nothing was recorded.</p>
-          <p>{words} made on random pictures while punctumd was not serving a queue.</p>
+          <p class="big">Rehearsal finished. No choices were recorded.</p>
+          <p>
+            {words} made on random pictures while punctumd was not serving a queue.
+            {#if lastRun.rejects}Rejected pictures are still marked rejected in Pan{lastRunSending ? ` (${lastRunSending} still sending)` : ''}.{/if}
+          </p>
         {:else if lastRunSending > 0}
           <p class="big">Saving… {lastRunSending} of {n} still to send</p>
           <p>
@@ -592,13 +688,46 @@
         </select>
       </label>
       {#if store}
-        <label>
-          <span>set</span>
-          <select bind:value={set}>
-            <option value="">all of it</option>
-            {#each sets as s (s.id)}<option value={s.id}>{s.name} · {s.count}</option>{/each}
-          </select>
-        </label>
+        <div class="setpick">
+          <div class="sethead">
+            <span>set</span>
+            <b class="chosen-set">{set ? setName : 'all of it'}</b>
+            {#if set}<button class="clear" onclick={() => (set = '')}>all of it</button>{/if}
+          </div>
+          <div class="setbar">
+            <input
+              type="search"
+              placeholder={setsLoading ? 'loading sets…' : `search ${sets.length} sets`}
+              bind:value={setQuery}
+              spellcheck="false"
+              autocomplete="off"
+            />
+            <span class="sort">
+              <button class:on={setSort === 'za'} title="dated names: newest first" onclick={() => (setSort = 'za')}>z–a</button><button
+                class:on={setSort === 'az'}
+                title="dated names: oldest first"
+                onclick={() => (setSort = 'az')}>a–z</button
+              ><button
+                class:on={setSort === 'size'}
+                onclick={() => (setSort = 'size')}>biggest</button
+              >
+            </span>
+          </div>
+          <ul class="setlist" class:loading={setsLoading}>
+            {#if setsLoading}
+              <li class="note">loading sets from pand…</li>
+            {:else if !shownSets.length}
+              <li class="note">{sets.length ? 'no set matches' : 'no sets in this store'}</li>
+            {/if}
+            {#each shownSets as s (s.id)}
+              <li>
+                <button class:on={set === s.id} onclick={() => (set = s.id)}>
+                  <span class="sname">{s.name}</span><span class="scount">{s.count}</span>
+                </button>
+              </li>
+            {/each}
+          </ul>
+        </div>
       {/if}
     </section>
 
@@ -716,7 +845,7 @@
     gap: 0.75rem;
     align-items: baseline;
   }
-  .filters span {
+  .filters label > span {
     font-size: 0.85rem;
     opacity: 0.6;
   }
@@ -1027,6 +1156,146 @@
   }
   .dot.fail {
     background: #a00;
+  }
+  /* Something is happening in the background: screens on their way, or
+     choices being sent. Quiet, beside the dot, never over a picture. */
+  .busy {
+    position: fixed;
+    top: 4px;
+    left: 20px;
+    font-size: 0.62rem;
+    letter-spacing: 0.08em;
+    color: #555;
+    z-index: 2;
+    animation: breathe 1.2s ease-in-out infinite;
+  }
+  @keyframes breathe {
+    50% {
+      opacity: 0.25;
+    }
+  }
+  :global(body:has(.stage.pointer)) {
+    cursor: default;
+  }
+  /* The picture's Pan address, shown only while the mouse is moving. */
+  .iri {
+    position: absolute;
+    left: 6px;
+    bottom: 6px;
+    z-index: 3;
+    font: 0.68rem ui-monospace, Menlo, monospace;
+    background: rgba(0, 0, 0, 0.7);
+    color: #ddd;
+    border: 1px solid #555;
+    padding: 0.15rem 0.45rem;
+    cursor: pointer;
+  }
+  .iri:hover {
+    color: #fff;
+    border-color: #aaa;
+  }
+  .iri.done {
+    color: #8c8;
+    border-color: #8c8;
+  }
+  .setpick {
+    flex: 1 1 100%;
+    display: grid;
+    gap: 0.5rem;
+  }
+  .setpick .sethead {
+    display: flex;
+    gap: 0.75rem;
+    align-items: baseline;
+  }
+  .setpick .sethead > span {
+    font-size: 0.85rem;
+    opacity: 0.6;
+  }
+  .chosen-set {
+    font-weight: normal;
+    border-bottom: 1px solid #000;
+  }
+  .setpick button {
+    font: inherit;
+    background: #fff;
+    color: #000;
+    border: 0;
+    cursor: pointer;
+  }
+  .setpick .clear {
+    font-size: 0.8rem;
+    opacity: 0.6;
+    text-decoration: underline;
+    padding: 0;
+  }
+  .setbar {
+    display: flex;
+    gap: 1rem;
+    align-items: center;
+  }
+  .setbar input {
+    flex: 1;
+    font: inherit;
+    border: 0;
+    border-bottom: 1px solid #000;
+    padding: 0.25rem 0;
+    outline: none;
+    background: #fff;
+    color: #000;
+  }
+  .sort {
+    display: flex;
+    border: 1px solid #000;
+  }
+  .sort button {
+    font-size: 0.8rem;
+    padding: 0.15rem 0.6rem;
+  }
+  .sort button.on {
+    background: #000;
+    color: #fff;
+  }
+  .setlist {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    max-height: 15rem;
+    overflow-y: auto;
+    border: 1px solid #000;
+  }
+  .setlist button {
+    width: 100%;
+    display: flex;
+    justify-content: space-between;
+    gap: 1rem;
+    padding: 0.3rem 0.6rem;
+    text-align: left;
+  }
+  .setlist button:hover {
+    background: #eee;
+  }
+  .setlist button.on {
+    background: #000;
+    color: #fff;
+  }
+  .setlist .sname {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .setlist .scount {
+    opacity: 0.6;
+    font-size: 0.85rem;
+    flex-shrink: 0;
+  }
+  .setlist .note {
+    padding: 0.4rem 0.6rem;
+    font-size: 0.85rem;
+    opacity: 0.6;
+  }
+  .setlist.loading .note {
+    animation: breathe 1.2s ease-in-out infinite;
   }
   .wait {
     position: fixed;
