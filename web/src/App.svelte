@@ -15,7 +15,6 @@
     samplingStrategy: string | null
     stimulusId: string | null
     candidates: Cand[]
-    source: 'punctum' | 'rehearsal'
     images?: Promise<HTMLImageElement[]>
   }
   type Format = 'solo' | 'duel' | 'trio' | 'quad'
@@ -57,23 +56,22 @@
   let help = $state(false)
   let current = $state.raw<{ slate: Slate; images: HTMLImageElement[] } | null>(null)
   let waiting = $state(false)
-  let lastWhy = $state<string | null>(null)
+  /** Why the last sitting ended on its own: punctumd had nothing left, or
+   * stopped answering. Shown on the setup screen. */
+  let ended = $state<string | null>(null)
   let recorded = $state(0)
-  let rehearsed = $state(0)
   let failing = $state<string | null>(null)
   /** Trials and rejects not yet accepted by punctumd, oldest first. Kept in
    * the browser, so closing the tab or punctumd being down loses nothing. */
-  /** `pan-reject` is a reject made on a rehearsal slate: punctumd did not
-   * choose it, so it goes to Pan directly. */
-  type Pending = { kind: 'trial' | 'reject' | 'pan-reject'; runId: string; body: Record<string, unknown> }
+  type Pending = { kind: 'trial' | 'reject'; runId: string; body: Record<string, unknown> }
   let pending = $state<Pending[]>(loadPending())
   /** What was just chosen, drawn over the screen it was chosen on. */
   let flash = $state.raw<{ kind: 'pick' | 'yes' | 'no' | 'none' | 'skip' | 'reject'; slot: number | null } | null>(null)
   /** The sitting that just ended, for the "saved" line on the setup screen. */
-  let lastRun = $state<{ runId: string; source: 'punctum' | 'rehearsal'; choices: number; rejects: number; refused: number } | null>(null)
+  let lastRun = $state<{ runId: string; choices: number; rejects: number; refused: number } | null>(null)
 
   let buffer: Slate[] = []
-  /** Waiting on pand or punctumd for screens; shown as the busy mark. */
+  /** Waiting on punctumd for screens; shown as the busy mark. */
   let fetching = $state(false)
   let t0: number | null = null
   let runId = ''
@@ -114,9 +112,15 @@
   function loadPending(): Pending[] {
     try {
       const rows = JSON.parse(localStorage.getItem(PENDING_KEY) ?? '[]') as Record<string, unknown>[]
-      // Before rejects existed, a pending entry was the bare trial body.
+      // Before rejects existed, a pending entry was the bare trial body. A
+      // `pan-reject` (a rehearsal reject, a kind that lived one afternoon,
+      // 2026-11-27) is sent through punctumd like any other reject.
       return rows.map((r) =>
-        r.kind && r.body ? (r as unknown as Pending) : { kind: 'trial', runId: String(r.runId ?? ''), body: r },
+        r.kind === 'pan-reject'
+          ? { ...(r as unknown as Pending), kind: 'reject' }
+          : r.kind && r.body
+            ? (r as unknown as Pending)
+            : { kind: 'trial', runId: String(r.runId ?? ''), body: r },
       )
     } catch {
       return []
@@ -202,9 +206,21 @@
     pointerTimer = setTimeout(() => (pointer = false), 2500)
   }
   let copied = $state<string | null>(null)
-  async function copyIri(e: MouseEvent, iri: string) {
+  const copyIri = (e: MouseEvent, iri: string) => copyText(e, `<${iri}>`, iri)
+  /** Everything that identifies the screen on display, as one line of text:
+   * the format, how punctumd chose it, its stimulus id if it has one, and the
+   * address of every picture in slot order. There is no trial id yet: punctumd
+   * assigns one only when the choice arrives (goodlux, 2026-11-27). */
+  function trialMetadata(slate: Slate): string {
+    return [
+      format,
+      slate.samplingStrategy ?? 'no sampling strategy given',
+      ...(slate.stimulusId ? [`stimulus ${slate.stimulusId}`] : []),
+      slate.candidates.map((c) => `<${c.imageId}>`).join(' '),
+    ].join(' · ')
+  }
+  async function copyText(e: MouseEvent, text: string, key: string) {
     e.stopPropagation()
-    const text = `<${iri}>`
     try {
       await navigator.clipboard.writeText(text)
     } catch {
@@ -215,9 +231,9 @@
       document.execCommand('copy')
       t.remove()
     }
-    copied = iri
+    copied = key
     setTimeout(() => {
-      if (copied === iri) copied = null
+      if (copied === key) copied = null
     }, 1200)
     onmove()
   }
@@ -244,6 +260,7 @@
     if (fetching || buffer.length >= REFILL_BELOW) return
     fetching = true
     const mine = epoch
+    let problem: string | null = null
     try {
       const q = new URLSearchParams({ format, limit: '20' })
       if (store) q.set('panStore', store)
@@ -257,19 +274,24 @@
       for (const p of pending) if (p.kind === 'trial') for (const c of p.body.candidates as { imageId: string }[]) ex.add(media(c.imageId))
       ex.delete('')
       if (ex.size) q.set('excludeIds', [...ex].slice(0, 300).join(','))
-      const r = await json<{ source: 'punctum' | 'rehearsal'; why?: string; slates: Slate[] }>(`/api/queue?${q}`)
+      const r = await json<{ slates: Slate[] }>(`/api/queue?${q}`)
       if (mine !== epoch) return
-      lastWhy = r.why ?? null
-      admit(r.slates.map((s) => ({ ...s, source: r.source })))
+      admit(r.slates)
     } catch (e) {
-      lastWhy = (e as Error).message
+      if (mine === epoch && !current && !buffer.length) problem = (e as Error).message
     } finally {
       fetching = false
     }
-    if (mine === epoch) {
-      buffer.slice(0, AHEAD).forEach(decode)
-      if (!current) void advance()
+    if (mine !== epoch) return
+    // Nothing on screen and nothing lined up: the sitting is over, and the
+    // setup screen says why. Every screen comes from punctumd; there is no
+    // fallback (goodlux, 2026-11-27).
+    if (!current && !buffer.length) {
+      finish(problem ? `punctumd is not answering (${problem}). Your choices are kept and send when it is back.` : 'Nothing left to judge here: punctumd has no more screens for this choice of pictures.')
+      return
     }
+    buffer.slice(0, AHEAD).forEach(decode)
+    if (!current) void advance()
   }
 
   async function advance() {
@@ -305,7 +327,8 @@
     const d = new Date()
     const pad = (n: number) => String(n).padStart(2, '0')
     runId = `run-${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`
-    lastRun = { runId, source: 'rehearsal', choices: 0, rejects: 0, refused: 0 }
+    lastRun = { runId, choices: 0, rejects: 0, refused: 0 }
+    ended = null
     judging = true
     waiting = true
     void refill()
@@ -319,6 +342,12 @@
     current = null
     buffer = []
     void poll()
+  }
+
+  /** The sitting ends by itself, with the reason on the setup screen. */
+  function finish(why: string) {
+    stop()
+    ended = why
   }
 
   function choose(outcome: string, winner: number | null, at: number) {
@@ -335,15 +364,10 @@
     if (winner !== null) body.winnerId = slate.candidates[winner].imageId
     if (slate.samplingStrategy) body.samplingStrategy = slate.samplingStrategy
     if (slate.stimulusId) body.stimulusId = slate.stimulusId
-    if (slate.source === 'punctum') {
-      pending = [...pending, { kind: 'trial', runId, body }]
-      savePending()
-      void send()
-      if (lastRun) lastRun = { ...lastRun, source: 'punctum', choices: lastRun.choices + 1 }
-    } else {
-      rehearsed++
-      if (lastRun) lastRun = { ...lastRun, choices: lastRun.choices + 1 }
-    }
+    pending = [...pending, { kind: 'trial', runId, body }]
+    savePending()
+    void send()
+    if (lastRun) lastRun = { ...lastRun, choices: lastRun.choices + 1 }
     // Hold this screen just long enough to show the choice. The clock is
     // already stopped (t0 is cleared), and the next screen's clock starts
     // only once it is painted, so the hold is never counted.
@@ -374,23 +398,13 @@
     // any that arrives later.
     rejectedIds.add(cand.imageId)
     buffer = buffer.filter((s) => !hasRejected(s))
-    if (slate.source === 'punctum') {
-      const body: Record<string, unknown> = { imageId: cand.imageId, format }
-      if (store) body.panStore = store
-      if (set) body.setId = set
-      pending = [...pending, { kind: 'reject', runId, body }]
-      savePending()
-      void send()
-      if (lastRun) lastRun = { ...lastRun, source: 'punctum', rejects: lastRun.rejects + 1 }
-    } else {
-      // A bad picture is bad whoever chose the screen: Pan hears of it
-      // either way (goodlux, 2026-11-27).
-      pending = [...pending, { kind: 'pan-reject', runId, body: { imageId: cand.imageId } }]
-      savePending()
-      void send()
-      rehearsed++
-      if (lastRun) lastRun = { ...lastRun, rejects: lastRun.rejects + 1 }
-    }
+    const body: Record<string, unknown> = { imageId: cand.imageId, format }
+    if (store) body.panStore = store
+    if (set) body.setId = set
+    pending = [...pending, { kind: 'reject', runId, body }]
+    savePending()
+    void send()
+    if (lastRun) lastRun = { ...lastRun, rejects: lastRun.rejects + 1 }
     flash = { kind: 'reject', slot }
     const mine = epoch
     setTimeout(() => {
@@ -404,14 +418,14 @@
    * preloaded so it is decoded before its turn comes. */
   function useReplacement(s: Slate | null | undefined) {
     if (!s || !judging || s.candidates.length !== { solo: 1, duel: 2, trio: 3, quad: 4 }[format]) return
-    const slate: Slate = { ...s, source: 'punctum' }
+    const slate: Slate = { ...s }
     if (hasRejected(slate)) return
     buffer.splice(Math.min(AHEAD - 1, buffer.length), 0, slate)
     void decode(slate)
   }
 
   let sending = $state(false)
-  const ROUTE = { trial: '/api/trials', reject: '/api/reject', 'pan-reject': '/api/pan-reject' } as const
+  const ROUTE = { trial: '/api/trials', reject: '/api/reject' } as const
   async function send() {
     if (sending) return
     sending = true
@@ -465,7 +479,7 @@
       else if (e.key === 'd') format = 'duel'
       else if (e.key === 't') format = 'trio'
       else if (e.key === 'q') format = 'quad'
-      else if (e.key === 'Enter' && health?.pan.up) start()
+      else if (e.key === 'Enter' && canBegin) start()
       else return
       e.preventDefault()
       return
@@ -538,9 +552,8 @@
   }
 
   const recording = $derived(!!health?.punctum.up && health.punctum.queue)
-  const dot = $derived(
-    failing && pending.length ? 'fail' : current?.slate.source === 'punctum' ? 'rec' : 'rehearse',
-  )
+  const canBegin = $derived(!!health?.pan.up && !!health?.punctum.up)
+  const dot = $derived(failing && pending.length ? 'fail' : 'rec')
 </script>
 
 <svelte:window onkeydown={onkey} onmousemove={onmove} />
@@ -579,7 +592,7 @@
           {#if flash?.kind === 'reject' && chosen}
             <span class="stamp">
               rejected
-              <small>{current.slate.source === 'punctum' ? 'out of Pan · screen discarded' : 'out of Pan · rehearsal screen'}</small>
+              <small>out of Pan · screen discarded</small>
             </span>
           {:else if flash && (chosen || flash.kind === 'no' || flash.kind === 'none')}
             <span class="mark {flash.kind === 'no' || flash.kind === 'none' ? 'x' : 'tick'}">
@@ -597,6 +610,15 @@
           {:else}arrow picks &nbsp;·&nbsp; shift+arrow rejects that one{/if}
           &nbsp;·&nbsp; space skip
         </span>
+        <button
+          class="meta"
+          class:done={copied === 'meta'}
+          tabindex="-1"
+          title={trialMetadata(current.slate)}
+          onmousedown={(e) => e.preventDefault()}
+          onclick={(e) => current && copyText(e, trialMetadata(current.slate), 'meta')}
+          >{copied === 'meta' ? 'copied' : 'copy trial metadata'}</button
+        >
       {/if}
     {:else if waiting}
       <span class="wait"></span>
@@ -605,7 +627,7 @@
       <!-- Always shown: nobody should have to guess the way out. -->
       <span class="exit">
         <kbd>esc</kbd> finish
-        {#if current?.slate.source === 'punctum'}<span class="why">· each choice saves as you make it</span>{/if}
+        <span class="why">· each choice saves as you make it</span>
       </span>
     {/if}
     {#if help}
@@ -614,7 +636,7 @@
         {#if format !== 'solo'}<p><b>arrow</b> pick that one <b>shift + arrow</b> reject that one</p>{/if}
         <p><b>space</b> skip <b>esc</b> finish <b>?</b> hide</p>
         <p class="small">
-          {current?.slate.source === 'punctum' ? `recording to ${health?.judge}` : 'rehearsal — nothing is recorded'}
+          recording to {health?.judge}
           {#if pending.length} · {pending.length} waiting to send{/if}
           {#if failing} · {failing}{/if}
         </p>
@@ -625,17 +647,15 @@
   <main class="setup">
     <h1>punctum</h1>
 
+    {#if ended}
+      <section class="ended"><p>{ended}</p></section>
+    {/if}
+
     {#if lastRun && (lastRun.choices || lastRun.rejects)}
       {@const n = lastRun.choices + lastRun.rejects}
       {@const words = [lastRun.choices ? plural(lastRun.choices, 'choice') : '', lastRun.rejects ? plural(lastRun.rejects, 'reject') : ''].filter(Boolean).join(' and ')}
-      <section class="saved" class:busy={lastRunSending > 0} class:rehearsal={lastRun.source === 'rehearsal'}>
-        {#if lastRun.source === 'rehearsal'}
-          <p class="big">Rehearsal finished. No choices were recorded.</p>
-          <p>
-            {words} made on random pictures while punctumd was not serving a queue.
-            {#if lastRun.rejects}Rejected pictures are still marked rejected in Pan{lastRunSending ? ` (${lastRunSending} still sending)` : ''}.{/if}
-          </p>
-        {:else if lastRunSending > 0}
+      <section class="saved" class:busy={lastRunSending > 0}>
+        {#if lastRunSending > 0}
           <p class="big">Saving… {lastRunSending} of {n} still to send</p>
           <p>
             {failing
@@ -714,7 +734,8 @@
       {/if}
     </section>
 
-    <button class="go" disabled={!health?.pan.up} onclick={start}>begin <kbd>enter</kbd></button>
+    <button class="go" disabled={!canBegin} onclick={start}>begin <kbd>enter</kbd></button>
+    {#if health && !canBegin}<p class="nogo">{!health.pan.up ? 'pand is not answering, so there are no pictures' : 'punctumd is not answering, so there are no screens to judge'}</p>{/if}
 
     <section class="keys-ref">
       <p><b>pick</b> the arrow that points at it: ↑ yes or ↓ no on solo, ← → on duel, ← ↑ → on trio, ← ↑ ↓ → on quad</p>
@@ -734,17 +755,14 @@
           punctumd {health.punctum.up ? `up${health.punctum.version ? ` · ${health.punctum.version}` : ''}` : 'down'}
         </p>
         <p class="mode" class:rec={recording}>
-          {recording
-            ? `choices are recorded to ${health.judge}`
-            : 'rehearsal: random pictures from pand, nothing is recorded until punctumd serves a queue'}
+          {recording ? `choices are recorded to ${health.judge}` : 'punctumd is not serving screens, so a sitting cannot start'}
         </p>
       {/if}
-      {#if recorded || rehearsed || pending.length}
+      {#if recorded || pending.length}
         <p class="small">
-          this sitting: {recorded} recorded{rehearsed ? ` · ${rehearsed} rehearsed` : ''}{pending.length ? ` · ${pending.length} waiting to send` : ''}
+          this sitting: {recorded} recorded{pending.length ? ` · ${pending.length} waiting to send` : ''}
         </p>
       {/if}
-      {#if lastWhy && !recording}<p class="small">{lastWhy}</p>{/if}
     </section>
   </main>
 {/if}
@@ -905,9 +923,18 @@
   .saved.busy {
     border-style: dashed;
   }
-  .saved.rehearsal {
-    border-color: #888;
-    color: #555;
+  .ended {
+    border-left: 3px solid #000;
+    padding: 0.2rem 0 0.2rem 1rem;
+    margin: 0 0 2rem;
+  }
+  .ended p {
+    margin: 0;
+  }
+  .nogo {
+    font-size: 0.85rem;
+    color: #a00;
+    margin: 0.6rem 0 0;
   }
   @keyframes arrive {
     from {
@@ -1067,6 +1094,27 @@
     white-space: nowrap;
     pointer-events: none;
   }
+  /* Always on: everything that identifies this screen, as one line of text. */
+  .meta {
+    position: fixed;
+    bottom: 4px;
+    right: 8px;
+    z-index: 3;
+    font: 0.68rem ui-monospace, Menlo, monospace;
+    background: none;
+    color: rgba(255, 255, 255, 0.45);
+    border: 1px solid #3a3a3a;
+    padding: 0.1rem 0.45rem;
+    cursor: pointer;
+  }
+  .meta:hover {
+    color: #fff;
+    border-color: #888;
+  }
+  .meta.done {
+    color: #8c8;
+    border-color: #8c8;
+  }
   .exit {
     position: fixed;
     top: 6px;
@@ -1132,10 +1180,6 @@
   }
   .dot.rec {
     background: #3a3a3a;
-  }
-  .dot.rehearse {
-    border: 1px solid #3a3a3a;
-    box-sizing: border-box;
   }
   .dot.fail {
     background: #a00;

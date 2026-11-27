@@ -50,25 +50,30 @@ misgeneration. The picture is stamped REJECTED for a fifth of a second, and punc
 (`POST /punctum/{judge}/reject`) marks it rejected in its own Pan store, drops it from every
 future slate and records no trial for that screen. punctumd hands back a clean screen to
 show in its place. A rejected picture never appears again: any screen already fetched with
-it is thrown away, and so is any that arrives later. On a rehearsal screen the picture is
-marked rejected in Pan directly, since it is just as bad whoever chose the screen.
+it is thrown away, and so is any that arrives later.
 
-A screen showing the same pictures as one already lined up, or one of the last 40 shown,
-is dropped, because punctumd cannot know which screens punctum-ui is still holding.
+Each request for screens tells punctumd (`excludeIds`) which pictures punctum-ui is holding,
+showing, or has not yet reported, so it does not hand them back. A screen showing the same
+pictures as one already lined up, or one of the last 40 shown, is dropped as well.
 
 Move the mouse while judging and each picture shows its Pan address; click it to copy
 `<https://repolex.ai/org/store/pan/Image/id>`, for reporting a picture that behaves oddly.
 
+`copy trial metadata`, always in the bottom-right corner, copies everything that identifies
+the screen as one line: the format, how punctumd chose it (`samplingStrategy`), its
+stimulus id if it has one, and every picture's address in slot order. A screen has no
+trial id while it is up; punctumd gives the trial one when the choice arrives.
+
 ## What is recorded
 
 Each choice is sent to punctumd as a trial, with how long you took from the moment the
-pictures were on screen to the keystroke. Slates come from punctumd's queue.
+pictures were on screen to the keystroke. Every screen comes from punctumd's queue, and
+every choice counts. When punctumd is not answering, a sitting does not start; when it
+has no more screens for the pictures chosen, the sitting ends and the setup screen says
+so. There is no practice mode.
 
-When punctumd is down or has no queue, punctum-ui shows **rehearsal** slates instead:
-pictures drawn at random from pand. Rehearsal choices are not recorded. The small dot in
-the top-left corner tells you which you are in: filled means recorded, hollow means
-rehearsal, red means choices are waiting to be sent. Beside it, `loading` means screens are
-on their way and `saving` means choices are being sent.
+The small dot in the top-left corner turns red when choices are waiting to be sent. Beside
+it, `loading` means screens are on their way and `saving` means choices are being sent.
 
 Choices and rejects are kept in the browser until punctumd accepts them, so closing the tab
 or punctumd being down loses nothing. When you press `esc`, the setup screen says whether

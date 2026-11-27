@@ -8,16 +8,15 @@
 //!             (`/trials`), always into the judge's store
 //!   pand      the pictures themselves, the list of stores and their sets
 //!
-//! When punctumd is down, or has no `/queue` yet, the server makes REHEARSAL
-//! slates: pictures drawn at random from pand. The page shows those like any
-//! other slate but records nothing, because a choice on a slate punctumd did
-//! not choose would enter its ledger with a sampling it cannot know.
+//! Every screen comes from punctumd. When punctumd is down the sitting does
+//! not start, and when it has nothing left the page says so. (There used to
+//! be REHEARSAL slates, random pictures from pand recording nothing, from
+//! before punctumd had a queue; they switched on silently and were removed,
+//! goodlux, 2026-11-27.)
 //!
 //! A picture that should not be judged at all is REJECTED (`/reject`):
 //! punctumd marks it rejected in Pan, drops it from the pool, records no
-//! trial, and hands back a clean slate to show instead. A reject on a
-//! rehearsal slate is written to pand directly (`/pan-reject`), since the
-//! picture is just as bad whoever chose the slate.
+//! trial, and hands back a clean slate to show instead.
 
 use axum::body::Body;
 use axum::extract::{Path, Query, State};
@@ -26,24 +25,14 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use clap::Parser;
-use rand::Rng;
-use rand::seq::SliceRandom;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
-use tokio::sync::Mutex;
+use std::time::Duration;
 
 const ROOT: &str = "https://repolex.ai/";
 const PAN: &str = "https://repolex.ai/ontology/pan/";
-/// A store's picture list is asked of pand at most this often. Long on
-/// purpose: pand takes about 40 s to list a 139k-picture store (measured
-/// 2026-11-24 on s3lk13), and rehearsal only needs a fair random draw, not
-/// the newest pictures.
-const LIST_FOR: Duration = Duration::from_secs(6 * 3600);
-
 #[derive(Parser)]
 #[command(version, about)]
 struct Args {
@@ -63,19 +52,12 @@ struct Args {
     no_open: bool,
 }
 
-type Cached = (Instant, Arc<Vec<String>>);
-
 struct App {
     http: reqwest::Client,
     punctumd: String,
     pand: String,
     judge: String,
     dist: PathBuf,
-    /// Picture ids per store ("org/store"), and per set IRI, for rehearsal.
-    lists: Mutex<HashMap<String, Cached>>,
-    /// Media ids rejected through this server since it started. The cached
-    /// lists above can be hours old, so rehearsal checks this as well.
-    rejected: Mutex<HashSet<String>>,
 }
 
 type S = State<Arc<App>>;
@@ -93,8 +75,6 @@ async fn main() {
         pand: a.pand.trim_end_matches('/').into(),
         judge: a.judge.clone(),
         dist: a.dist.clone(),
-        lists: Mutex::new(HashMap::new()),
-        rejected: Mutex::new(HashSet::new()),
     });
     let router = Router::new()
         .route("/api/health", get(health))
@@ -103,7 +83,6 @@ async fn main() {
         .route("/api/queue", get(queue))
         .route("/api/trials", post(trials))
         .route("/api/reject", post(reject))
-        .route("/api/pan-reject", post(pan_reject))
         .route("/media/{id}", get(media))
         .route("/media/{id}/thumbnail", get(thumb))
         .fallback(get(page))
@@ -282,7 +261,6 @@ async fn queue(State(app): S, Query(q): Query<QueueQ>) -> Response {
             return bad("panStore must be org/store");
         }
     }
-    // punctumd first: its slates are the real ones.
     let mut url = format!("{}/punctum/{}/queue?format={}&limit={limit}", app.punctumd, app.judge, q.format);
     if let Some(s) = &q.pan_store {
         url.push_str(&format!("&panStore={s}"));
@@ -298,21 +276,14 @@ async fn queue(State(app): S, Query(q): Query<QueueQ>) -> Response {
             url.push_str(&ids.join(","));
         }
     }
-    let why = match get_json(&app, &url).await {
+    // An empty list is an answer: punctumd has nothing left to show.
+    match get_json(&app, &url).await {
         Ok((200, v)) => {
             let rows = v.get("slates").cloned().unwrap_or(v);
-            let slates = normalise(&rows, k);
-            if !slates.is_empty() {
-                return Json(json!({ "source": "punctum", "slates": slates })).into_response();
-            }
-            "punctumd's /queue returned no usable slates".to_string()
+            Json(json!({ "slates": normalise(&rows, k) })).into_response()
         }
-        Ok((c, _)) => format!("punctumd's /queue answered {c}"),
-        Err(e) => format!("punctumd is not answering: {e}"),
-    };
-    match rehearsal(&app, k, limit, q.pan_store.as_deref(), q.set_id.as_deref()).await {
-        Ok(slates) => Json(json!({ "source": "rehearsal", "why": why, "slates": slates })).into_response(),
-        Err(e) => gateway(format!("{why}; and no rehearsal slates either: {e}")),
+        Ok((c, _)) => gateway(format!("punctumd's /queue answered {c}")),
+        Err(e) => gateway(format!("punctumd is not answering: {e}")),
     }
 }
 
@@ -345,113 +316,6 @@ fn normalise(rows: &Value, k: usize) -> Vec<Value> {
             }))
         })
         .collect()
-}
-
-/// Every picture id in one store, from pand's change feed read from the start.
-async fn store_list(app: &App, store: &str) -> Result<Arc<Vec<String>>, String> {
-    if let Some((at, l)) = app.lists.lock().await.get(store) {
-        if at.elapsed() < LIST_FOR {
-            return Ok(l.clone());
-        }
-    }
-    let (code, v) = get_json(app, &format!("{}/pan/{store}/images", app.pand)).await?;
-    if code != 200 {
-        return Err(format!("pand /pan/{store}/images answered {code}"));
-    }
-    let ids: Vec<String> = v["images"]
-        .as_array()
-        .map(|a| {
-            a.iter()
-                .filter(|r| !r["is_rejected"].as_bool().unwrap_or(false))
-                .filter_map(|r| media_id(r["id"].as_str()?).map(String::from))
-                .collect()
-        })
-        .unwrap_or_default();
-    let l = Arc::new(ids);
-    app.lists.lock().await.insert(store.to_string(), (Instant::now(), l.clone()));
-    Ok(l)
-}
-
-async fn set_list(app: &App, store: &str, set: &str) -> Result<Arc<Vec<String>>, String> {
-    let key = format!("set {set}");
-    if let Some((at, l)) = app.lists.lock().await.get(&key) {
-        if at.elapsed() < LIST_FOR {
-            return Ok(l.clone());
-        }
-    }
-    if !set.starts_with(&format!("{ROOT}{store}/pan/ImageSet/")) || set.contains(['>', '"', ' ', '\n']) {
-        return Err("setId must be an image set address in the chosen store".into());
-    }
-    // Rejected pictures are never drawn, the same as punctumd's own queue.
-    let q = format!(
-        "PREFIX pan: <{PAN}> SELECT ?m WHERE {{ ?m pan:relatedToId <{set}> . \
-         FILTER NOT EXISTS {{ ?m pan:isRejected true }} }}"
-    );
-    let rows = select(app, store, &q).await?;
-    let ids: Vec<String> = rows.iter().filter_map(|b| media_id(b["m"]["value"].as_str()?).map(String::from)).collect();
-    let l = Arc::new(ids);
-    app.lists.lock().await.insert(key, (Instant::now(), l.clone()));
-    Ok(l)
-}
-
-/// Random slates from pand. With no store chosen, a store is drawn in
-/// proportion to its size for each picture, so every picture in the squad
-/// is equally likely; the k pictures on one slate are always different.
-async fn rehearsal(app: &App, k: usize, limit: usize, store: Option<&str>, set: Option<&str>) -> Result<Vec<Value>, String> {
-    let pools: Vec<(String, Arc<Vec<String>>)> = match (store, set) {
-        (Some(s), Some(set)) => vec![(s.to_string(), set_list(app, s, set).await?)],
-        (Some(s), None) => vec![(s.to_string(), store_list(app, s).await?)],
-        (None, _) => {
-            let (code, v) = get_json(app, &format!("{}/pan/stores", app.pand)).await?;
-            if code != 200 {
-                return Err(format!("pand /pan/stores answered {code}"));
-            }
-            // All at once: the slowest store sets the wait, not the sum of them.
-            let ids: Vec<String> = v
-                .as_array()
-                .cloned()
-                .unwrap_or_default()
-                .iter()
-                .filter_map(|r| Some(format!("{}/{}", r["org"].as_str()?, r["store"].as_str()?)))
-                .filter(|id| valid_store(id))
-                .collect();
-            let lists = futures_util::future::join_all(ids.iter().map(|id| store_list(app, id))).await;
-            ids.into_iter().zip(lists).filter_map(|(id, l)| Some((id, l.ok()?))).collect()
-        }
-    };
-    let gone = app.rejected.lock().await.clone();
-    let pools: Vec<(String, Arc<Vec<String>>)> = if gone.is_empty() {
-        pools
-    } else {
-        pools.into_iter().map(|(s, l)| (s, Arc::new(l.iter().filter(|id| !gone.contains(*id)).cloned().collect()))).collect()
-    };
-    let total: usize = pools.iter().map(|(_, l)| l.len()).sum();
-    if total < k {
-        return Err(format!("only {total} pictures to draw from"));
-    }
-    let mut rng = rand::thread_rng();
-    let mut slates = Vec::new();
-    for _ in 0..limit {
-        let mut picked: Vec<(String, String)> = Vec::new();
-        let mut tries = 0;
-        while picked.len() < k && tries < 100 {
-            tries += 1;
-            let mut n = rng.gen_range(0..total);
-            let (store, list) = pools.iter().find(|(_, l)| if n < l.len() { true } else { n -= l.len(); false }).unwrap();
-            let id = list[n].clone();
-            if !picked.iter().any(|(_, x)| *x == id) {
-                picked.push((store.clone(), id));
-            }
-        }
-        picked.shuffle(&mut rng);
-        let cands: Vec<Value> = picked
-            .iter()
-            .enumerate()
-            .map(|(i, (s, id))| json!({ "imageId": format!("{ROOT}{s}/pan/Image/{id}"), "mediaId": id, "slotIndex": i, "priorScore": null }))
-            .collect();
-        slates.push(json!({ "samplingStrategy": null, "stimulusId": null, "candidates": cands }));
-    }
-    Ok(slates)
 }
 
 // ---- trials ---------------------------------------------------------------
@@ -500,33 +364,6 @@ async fn reject(State(app): S, Json(body): Json<Value>) -> Response {
             o.insert("replacementSlate".into(), slate);
         }
     }
-    (code, Json(v)).into_response()
-}
-
-/// A reject made on a rehearsal slate. punctumd did not choose that slate
-/// and may not be running, but the picture is still bad, so it is marked
-/// rejected in Pan directly: `pan:isRejected true`, the same fact punctumd
-/// writes (goodlux, 2026-11-27: a rejected picture is always left out).
-async fn pan_reject(State(app): S, Json(body): Json<Value>) -> Response {
-    let Some(image) = body.get("imageId").and_then(Value::as_str) else {
-        return bad("imageId is required");
-    };
-    let Some(id) = media_id(image).map(String::from) else {
-        return bad("imageId must be a Pan image address");
-    };
-    let at = image.trim_start_matches('<').trim_end_matches('>');
-    let enc: String = at.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-._~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect();
-    let url = format!("{}/pan/media/{enc}/set", app.pand);
-    let r = match app.http.post(&url).json(&json!({ "isRejected": true })).send().await {
-        Ok(r) => r,
-        Err(e) => return gateway(format!("pand is not answering: {e}")),
-    };
-    let code = StatusCode::from_u16(r.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
-    if code.is_success() {
-        app.rejected.lock().await.insert(id);
-        return Json(json!({ "rejectedInPan": true })).into_response();
-    }
-    let v = r.json::<Value>().await.unwrap_or(Value::Null);
     (code, Json(v)).into_response()
 }
 
