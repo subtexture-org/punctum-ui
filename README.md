@@ -27,8 +27,8 @@ picture looks better just for being shown bigger.
 | trio, three in a row | `←` `↑` (middle) `→` | `shift` + that arrow | `space` |
 | quad, four in a cross | `←` `↑` `↓` `→` | `shift` + that arrow | `space` |
 
-`esc` finishes (it is shown in the top-right corner of every screen), `h` hides the key
-labels, `?` shows the keys. A **skip** is recorded as having happened, but punctumd learns
+`esc` finishes (it is shown in the top-right corner of every screen), and `?` shows the keys.
+The key labels are always on; they are small and sit at the edges of the pictures. A **skip** is recorded as having happened, but punctumd learns
 nothing from it. There is no "none of these" key.
 
 On the setup screen, `s`, `d`, `t` and `q` choose the format and `enter` begins. Another app can
@@ -39,8 +39,7 @@ the choices filled in. subtexture-ui's `solo` and `duel` buttons beside a set na
 
 The set picker is a search box over the store's sets, since a squaddie can have thousands.
 Every word typed must appear in the name; `enter` in the box takes the first match. The list
-sorts z–a (set names open with their date, so newest first), a–z, or biggest first. `esc` is shown in
-the top-right corner of every screen, labels on or off.
+sorts z–a (set names open with their date, so newest first), a–z, or biggest first.
 
 After each choice the screen flickers for about a tenth of a second with the choice marked: a
 white frame and a tick on the picture you picked (the others dimmed), a red cross for no or

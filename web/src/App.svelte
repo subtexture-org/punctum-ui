@@ -32,7 +32,6 @@
   const FLASH_MS = 110
   /** A reject changes Pan, so its stamp stays a touch longer, still under a quarter second. */
   const REJECT_MS = 200
-  const HINTS_KEY = 'punctum-ui.hints'
   /** Which picture each arrow points at. Quad is laid out as a cross:
    * slot 0 on the left, 1 at the top, 2 at the bottom, 3 on the right. */
   const ARROW_SLOT: Record<Format, Record<string, number>> = {
@@ -72,15 +71,6 @@
   let flash = $state.raw<{ kind: 'pick' | 'yes' | 'no' | 'none' | 'skip' | 'reject'; slot: number | null } | null>(null)
   /** The sitting that just ended, for the "saved" line on the setup screen. */
   let lastRun = $state<{ runId: string; source: 'punctum' | 'rehearsal'; choices: number; rejects: number; refused: number } | null>(null)
-  let hints = $state(loadHints())
-
-  function loadHints(): boolean {
-    try {
-      return localStorage.getItem(HINTS_KEY) !== 'off'
-    } catch {
-      return true
-    }
-  }
 
   let buffer: Slate[] = []
   /** Waiting on pand or punctumd for screens; shown as the busy mark. */
@@ -485,15 +475,6 @@
       help = !help
       return
     }
-    if (e.key === 'h') {
-      hints = !hints
-      try {
-        localStorage.setItem(HINTS_KEY, hints ? 'on' : 'off')
-      } catch {
-        /* stays for this sitting */
-      }
-      return
-    }
     if (e.repeat || t0 === null || !current) return
     const k = e.key
     const at = e.timeStamp
@@ -591,7 +572,7 @@
               onclick={(e) => copyIri(e, iri)}>{copied === iri ? 'copied' : `iri · ${iri.split('/').pop()}`}</button
             >
           {/if}
-          {#if hints && !flash && format !== 'solo'}
+          {#if !flash && format !== 'solo'}
             {@const arrow = LABELS[format][i]}
             <span class="hint at{ARROW_OF.indexOf(arrow)}">{arrow}</span>
           {/if}
@@ -608,18 +589,20 @@
         </div>
       {/each}
       {#if flash?.kind === 'skip'}<span class="mark skip">skip</span>{/if}
-      {#if hints && !flash}
+      <!-- The key labels are always on: they are small, and a control nobody
+           can see is a control nobody can use (goodlux, 2026-11-27). -->
+      {#if !flash}
         <span class="strip">
           {#if format === 'solo'}↑ yes &nbsp;·&nbsp; ↓ no &nbsp;·&nbsp; shift+↑ or x reject
           {:else}arrow picks &nbsp;·&nbsp; shift+arrow rejects that one{/if}
-          &nbsp;·&nbsp; space skip &nbsp;·&nbsp; h hide labels
+          &nbsp;·&nbsp; space skip
         </span>
       {/if}
     {:else if waiting}
       <span class="wait"></span>
     {/if}
     {#if !flash}
-      <!-- Always shown, labels on or off: nobody should have to guess the way out. -->
+      <!-- Always shown: nobody should have to guess the way out. -->
       <span class="exit">
         <kbd>esc</kbd> finish
         {#if current?.slate.source === 'punctum'}<span class="why">· each choice saves as you make it</span>{/if}
@@ -629,7 +612,7 @@
       <aside class="keys">
         {#if format === 'solo'}<p><b>↑</b> yes <b>↓</b> no <b>shift ↑</b> or <b>x</b> reject</p>{/if}
         {#if format !== 'solo'}<p><b>arrow</b> pick that one <b>shift + arrow</b> reject that one</p>{/if}
-        <p><b>space</b> skip <b>h</b> key labels <b>esc</b> finish <b>?</b> hide</p>
+        <p><b>space</b> skip <b>esc</b> finish <b>?</b> hide</p>
         <p class="small">
           {current?.slate.source === 'punctum' ? `recording to ${health?.judge}` : 'rehearsal — nothing is recorded'}
           {#if pending.length} · {pending.length} waiting to send{/if}
@@ -737,7 +720,7 @@
       <p><b>pick</b> the arrow that points at it: ↑ yes or ↓ no on solo, ← → on duel, ← ↑ → on trio, ← ↑ ↓ → on quad</p>
       <p><b>reject</b> shift + that arrow (or x on solo): a misgeneration that should not be in the data. Marks it rejected in Pan; that screen counts for nothing</p>
       <p><b>skip</b> space: cannot call it. Nothing is learned from that screen</p>
-      <p><b>always</b> esc finish, back here · h key labels · ? keys</p>
+      <p><b>always</b> esc finish, back here · ? keys</p>
     </section>
 
     <section class="state">
