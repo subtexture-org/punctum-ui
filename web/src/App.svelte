@@ -544,10 +544,15 @@
     const k = e.key
     const at = e.timeStamp
     // One rule on every screen: an arrow picks, shift with the same arrow
-    // rejects that picture, space skips (goodlux, 2026-11-25).
+    // rejects that picture, space skips (goodlux, 2026-11-25). None of
+    // these is n, and also the down arrow where no picture sits below
+    // (duel and trio); quad's down arrow is a picture (goodlux, 2026-11-28).
+    // punctumd learns from a none (a mild dislike of every picture on the
+    // screen); it learns nothing from a skip.
     const slot = ARROW_SLOT[format][k]
     let done = true
     if (k === ' ' && !e.shiftKey) choose('skipped', null, at)
+    else if (!e.shiftKey && (k === 'n' || (k === 'ArrowDown' && slot === undefined))) choose('none', null, at)
     else if (slot !== undefined) e.shiftKey ? reject(slot) : choose('selected', slot, at)
     else done = false
     if (done) e.preventDefault()
@@ -666,7 +671,7 @@
            can see is a control nobody can use (goodlux, 2026-11-27). -->
       {#if !flash}
         <span class="strip">
-          arrow picks &nbsp;·&nbsp; shift+arrow rejects that one &nbsp;·&nbsp; space skip
+          arrow picks &nbsp;·&nbsp; shift+arrow rejects that one &nbsp;·&nbsp; {format === 'quad' ? 'n' : '↓ or n'} none of these &nbsp;·&nbsp; space skip
         </span>
         <button
           class="meta"
@@ -692,7 +697,7 @@
       <aside class="keys">
         <p class="small">{axisNow?.title ?? axis}: {axisNow?.prompt ?? ''} · the clock is stopped while this is open</p>
         <p><b>arrow</b> pick that one <b>shift + arrow</b> reject that one</p>
-        <p><b>space</b> skip <b>esc</b> finish <b>?</b> hide, then choose</p>
+        <p><b>{format === 'quad' ? 'n' : '↓ or n'}</b> none of these <b>space</b> skip <b>esc</b> finish <b>?</b> hide, then choose</p>
         <p class="small">
           recording to {health?.judge}
           {#if pending.length} · {pending.length} waiting to send{/if}
@@ -813,6 +818,7 @@
     <section class="keys-ref">
       <p><b>pick</b> the arrow that points at it: ← → on duel, ← ↑ → on trio, ← ↑ ↓ → on quad</p>
       <p><b>reject</b> shift + that arrow: a misgeneration that should not be in the data. Marks it rejected in Pan; that screen counts for nothing</p>
+      <p><b>none</b> n, or ↓ on duel and trio: none of these will do. Counts as a mild dislike of every picture shown</p>
       <p><b>skip</b> space: cannot call it. Nothing is learned from that screen</p>
       <p><b>always</b> esc finish, back here · ? keys, and the clock stops while they show</p>
       <p><b>here</b> 1–{Math.max(axes.length, 1)} the question · d t q the format · enter begin</p>

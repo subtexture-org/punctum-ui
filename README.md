@@ -29,16 +29,17 @@ arrow rejects that picture; space skips.** Quad is laid out as a cross (left, to
 right) so that every picture has an arrow, in four boxes of exactly the same size, so no
 picture looks better just for being shown bigger.
 
-| Screen | Pick | Reject | Skip |
-|---|---|---|---|
-| duel, two pictures | `←` `→` | `shift+←` `shift+→` | `space` |
-| trio, three in a row | `←` `↑` (middle) `→` | `shift` + that arrow | `space` |
-| quad, four in a cross | `←` `↑` `↓` `→` | `shift` + that arrow | `space` |
+| Screen | Pick | Reject | None of these | Skip |
+|---|---|---|---|---|
+| duel, two pictures | `←` `→` | `shift+←` `shift+→` | `↓` or `n` | `space` |
+| trio, three in a row | `←` `↑` (middle) `→` | `shift` + that arrow | `↓` or `n` | `space` |
+| quad, four in a cross | `←` `↑` `↓` `→` | `shift` + that arrow | `n` | `space` |
 
 `esc` finishes (it is shown in the top-right corner of every screen), and `?` shows the keys.
 The decision clock is stopped while the keys show, and while the tab is hidden.
-The key labels are always on; they are small and sit at the edges of the pictures. A **skip** is recorded as having happened, but punctumd learns
-nothing from it. There is no "none of these" key. There is no one-picture (solo) screen either: a yes or no
+The key labels are always on; they are small and sit at the edges of the pictures. **None of these** says no picture on the screen will do; punctumd counts it as a mild
+dislike of every one of them. A **skip** says you cannot call it: it is recorded as having
+happened, but punctumd learns nothing from it. There is no one-picture (solo) screen: a yes or no
 on one picture taught little, and an old link that asks for solo opens a duel.
 
 On the setup screen, `1` to `9` choose the question, `d`, `t` and `q` the format, and `enter` begins. Another app can
@@ -53,8 +54,8 @@ Every word typed must appear in the name; `enter` in the box takes the first mat
 sorts z–a (set names open with their date, so newest first), a–z, or biggest first.
 
 After each choice the screen flickers for about a tenth of a second with the choice marked: a
-white frame and a tick on the picture you picked (the others dimmed), and the word skip for
-a skip. That moment is not counted in the decision time.
+white frame and a tick on the picture you picked (the others dimmed), every picture dimmed
+under a red cross for none of these, and the word skip for a skip. That moment is not counted in the decision time.
 
 **Rejecting** is for a picture that should not be in the data at all: extra arms, a blank, a
 misgeneration. The picture is stamped REJECTED for a fifth of a second, and punctumd
