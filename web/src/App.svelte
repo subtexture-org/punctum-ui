@@ -538,7 +538,9 @@
       else resume(e.timeStamp)
       return
     }
-    if (e.repeat || t0 === null || !current) return
+    // With the keys card open, the pictures are half covered: no choice
+    // until it is closed.
+    if (e.repeat || t0 === null || !current || help) return
     const k = e.key
     const at = e.timeStamp
     // One rule on every screen: an arrow picks, shift with the same arrow
@@ -690,7 +692,7 @@
       <aside class="keys">
         <p class="small">{axisNow?.title ?? axis}: {axisNow?.prompt ?? ''} · the clock is stopped while this is open</p>
         <p><b>arrow</b> pick that one <b>shift + arrow</b> reject that one</p>
-        <p><b>space</b> skip <b>esc</b> finish <b>?</b> hide</p>
+        <p><b>space</b> skip <b>esc</b> finish <b>?</b> hide, then choose</p>
         <p class="small">
           recording to {health?.judge}
           {#if pending.length} · {pending.length} waiting to send{/if}
@@ -806,7 +808,7 @@
     </section>
 
     <button class="go" disabled={!canBegin} onclick={start}>begin <kbd>enter</kbd></button>
-    {#if health && !canBegin}<p class="nogo">{!health.pan.up ? 'pand is not answering, so there are no pictures' : 'punctumd is not answering, so there are no screens to judge'}</p>{/if}
+    {#if health && !(health.pan.up && health.punctum.up)}<p class="nogo">{!health.pan.up ? 'pand is not answering, so there are no pictures' : 'punctumd is not answering, so there are no screens to judge'}</p>{/if}
 
     <section class="keys-ref">
       <p><b>pick</b> the arrow that points at it: ← → on duel, ← ↑ → on trio, ← ↑ ↓ → on quad</p>
