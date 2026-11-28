@@ -170,7 +170,11 @@
     return body as T
   }
 
+  /** Health and the axes' trial counts, refreshed together: on load, when a
+   * sitting ends, and every ten seconds on the setup screen, so a sitting's
+   * choices show in the counts once punctumd has them. */
   async function poll() {
+    void loadAxes()
     try {
       health = await json<Health>('/api/health')
       healthError = null
@@ -486,6 +490,7 @@
         pending = pending.slice(1)
         savePending()
         if (job.kind === 'trial') recorded++
+        if (!pending.length && !judging) void loadAxes()
         else if (job.kind === 'reject' && job.runId === runId && judging && job.body.format === format && job.body.axis === axis) useReplacement(r?.replacementSlate)
         failing = null
       } catch (e) {
@@ -595,7 +600,6 @@
     void fromAddress()
     void poll()
     void loadStores()
-    void loadAxes()
     if (pending.length) void send()
     const iv = setInterval(() => {
       if (!judging) void poll()
