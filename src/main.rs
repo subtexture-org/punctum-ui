@@ -4,8 +4,8 @@
 //! from `web/dist`; this server stands between it and two daemons, because
 //! neither pand nor punctumd lets a page from another address call it:
 //!
-//!   punctumd  slates to judge (`/queue`) and where each choice is recorded
-//!             (`/trials`), always into the judge's store
+//!   punctumd  the axes (`/axes`), slates to judge (`/queue`) and where each
+//!             choice is recorded (`/trials`), always into the judge's store
 //!   pand      the pictures themselves, the list of stores and their sets
 //!
 //! Every screen comes from punctumd. When punctumd is down the sitting does
@@ -13,6 +13,11 @@
 //! be REHEARSAL slates, random pictures from pand recording nothing, from
 //! before punctumd had a queue; they switched on silently and were removed,
 //! goodlux, 2026-11-27.)
+//!
+//! Every choice is on one AXIS, the question being asked (`/axes`): punctum,
+//! aesthetic, technical and so on. The queue, the trial and the reject all
+//! carry it. One picture at a time (solo) was removed: a yes or no on one
+//! picture taught little (goodlux, 2026-11-28).
 //!
 //! A picture that should not be judged at all is REJECTED (`/reject`):
 //! punctumd marks it rejected in Pan, drops it from the pool, records no
@@ -80,6 +85,7 @@ async fn main() {
         .route("/api/health", get(health))
         .route("/api/stores", get(stores))
         .route("/api/sets", get(sets))
+        .route("/api/axes", get(axes))
         .route("/api/queue", get(queue))
         .route("/api/trials", post(trials))
         .route("/api/reject", post(reject))
@@ -130,7 +136,7 @@ async fn get_json(app: &App, url: &str) -> Result<(u16, Value), String> {
 async fn health(State(app): S) -> Response {
     let pu = format!("{}/punctum/health", app.punctumd);
     let pa = format!("{}/pan/health", app.pand);
-    let qu = format!("{}/punctum/{}/queue?format=solo&limit=1", app.punctumd, app.judge);
+    let qu = format!("{}/punctum/{}/queue?format=duel&limit=1", app.punctumd, app.judge);
     let (p, a, q) = tokio::join!(get_json(&app, &pu), get_json(&app, &pa), get_json(&app, &qu));
     let up = |r: &Result<(u16, Value), String>| matches!(r, Ok((c, _)) if *c < 300);
     let version = |r: &Result<(u16, Value), String>| r.as_ref().ok().and_then(|(_, v)| v.get("version").cloned());
@@ -211,6 +217,18 @@ async fn sets(State(app): S, Query(q): Query<StoreQ>) -> Response {
     }
 }
 
+// ---- axes ------------------------------------------------------------------
+
+/// The questions a picture can be judged on (punctum, aesthetic, technical,
+/// ...), each with its prompt and how many trials it has, from punctumd.
+async fn axes(State(app): S) -> Response {
+    match get_json(&app, &format!("{}/punctum/{}/axes", app.punctumd, app.judge)).await {
+        Ok((200, v)) => Json(v).into_response(),
+        Ok((c, _)) => gateway(format!("punctumd's /axes answered {c}")),
+        Err(e) => gateway(format!("punctumd is not answering: {e}")),
+    }
+}
+
 // ---- queue ----------------------------------------------------------------
 
 #[derive(Deserialize)]
@@ -219,6 +237,9 @@ struct QueueQ {
     format: String,
     #[serde(default)]
     limit: Option<usize>,
+    /// The axis slug being judged; punctumd's queue is per axis.
+    #[serde(default)]
+    axis: Option<String>,
     #[serde(default)]
     pan_store: Option<String>,
     #[serde(default)]
@@ -231,7 +252,6 @@ struct QueueQ {
 
 fn per_slate(format: &str) -> Option<usize> {
     match format {
-        "solo" => Some(1),
         "duel" => Some(2),
         "trio" => Some(3),
         "quad" => Some(4),
@@ -253,7 +273,7 @@ fn media_id(iri: &str) -> Option<&str> {
 
 async fn queue(State(app): S, Query(q): Query<QueueQ>) -> Response {
     let Some(k) = per_slate(&q.format) else {
-        return bad("format must be solo, duel, trio or quad");
+        return bad("format must be duel, trio or quad");
     };
     let limit = q.limit.unwrap_or(20).clamp(1, 50);
     if let Some(s) = &q.pan_store {
@@ -262,6 +282,12 @@ async fn queue(State(app): S, Query(q): Query<QueueQ>) -> Response {
         }
     }
     let mut url = format!("{}/punctum/{}/queue?format={}&limit={limit}", app.punctumd, app.judge, q.format);
+    if let Some(a) = &q.axis {
+        if !valid_id(a) {
+            return bad("axis must be an axis slug");
+        }
+        url.push_str(&format!("&axis={a}"));
+    }
     if let Some(s) = &q.pan_store {
         url.push_str(&format!("&panStore={s}"));
     }
