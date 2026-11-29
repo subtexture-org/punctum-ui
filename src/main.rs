@@ -9,15 +9,11 @@
 //!   pand      the pictures themselves, the list of stores and their sets
 //!
 //! Every screen comes from punctumd. When punctumd is down the sitting does
-//! not start, and when it has nothing left the page says so. (There used to
-//! be REHEARSAL slates, random pictures from pand recording nothing, from
-//! before punctumd had a queue; they switched on silently and were removed,
-//! goodlux, 2026-11-27.)
+//! not start, and when it has nothing left the page says so.
 //!
 //! Every choice is on one AXIS, the question being asked (`/axes`): punctum,
 //! aesthetic, technical and so on. The queue, the trial and the reject all
-//! carry it. One picture at a time (solo) was removed: a yes or no on one
-//! picture taught little (goodlux, 2026-11-28).
+//! carry it. A screen shows two, three or four pictures (duel, trio, quad).
 //!
 //! A picture that should not be judged at all is REJECTED (`/reject`):
 //! punctumd marks it rejected in Pan, drops it from the pool, records no

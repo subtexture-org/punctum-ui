@@ -13,9 +13,7 @@
   // preference, which is more beautiful, which is more technically correct).
   // The axis goes with every queue request, trial and reject.
   //
-  // One picture at a time (solo) was removed: a yes or no on one picture
-  // taught little, and two side by side make the judge choose (goodlux,
-  // 2026-11-28).
+  // Two or more pictures side by side make the judge choose.
 
   import { onMount, tick } from 'svelte'
 
@@ -110,7 +108,7 @@
    * waiting to be sent. A slate with one of these on it never enters the
    * buffer, however it arrives: a /queue fetch already in flight when the
    * key was pressed, or one made before punctumd has received the reject
-   * (it waits behind earlier trials, or punctumd is down) (goodlux, 2026-11-27). */
+   * (it waits behind earlier trials, or punctumd is down). */
   const rejectedIds = new Set<string>()
   for (const p of loadPending()) if (p.kind !== 'trial' && p.body.imageId) rejectedIds.add(String(p.body.imageId))
   /** The screens shown in this sitting, newest last. punctumd's queue does not
@@ -223,7 +221,7 @@
   })
 
   /** The set picker: a squaddie can have hundreds of sets, so it is a search
-   * box over a sorted list rather than a dropdown (goodlux, 2026-11-27). */
+   * box over a sorted list rather than a dropdown. */
   let setQuery = $state('')
   /** Set names mostly open with their date (20260904-...), so z–a is newest
    * first, and it is the default. */
@@ -251,7 +249,7 @@
   /** Everything that identifies the screen on display, as one line of text:
    * the axis, the format, how punctumd chose it, its stimulus id if it has one, and the
    * address of every picture in slot order. There is no trial id yet: punctumd
-   * assigns one only when the choice arrives (goodlux, 2026-11-27). */
+   * assigns one only when the choice arrives. */
   function trialMetadata(slate: Slate): string {
     return [
       axis,
@@ -327,7 +325,7 @@
     if (mine !== epoch) return
     // Nothing on screen and nothing lined up: the sitting is over, and the
     // setup screen says why. Every screen comes from punctumd; there is no
-    // fallback (goodlux, 2026-11-27).
+    // fallback.
     if (!current && !buffer.length) {
       finish(problem ? `punctumd is not answering (${problem}). Your choices are kept and send when it is back.` : 'Nothing left to judge here: punctumd has no more screens for this choice of pictures.')
       return
@@ -549,9 +547,9 @@
     const k = e.key
     const at = e.timeStamp
     // One rule on every screen: an arrow picks, shift with the same arrow
-    // rejects that picture, space skips (goodlux, 2026-11-25). None of
-    // these is n, and also the down arrow where no picture sits below
-    // (duel and trio); quad's down arrow is a picture (goodlux, 2026-11-28).
+    // rejects that picture, space skips. None of these is n, and also the
+    // down arrow where no picture sits below (duel and trio); quad's down
+    // arrow is a picture.
     // punctumd learns from a none (a mild dislike of every picture on the
     // screen); it learns nothing from a skip.
     const slot = ARROW_SLOT[format][k]
@@ -672,7 +670,7 @@
       {/each}
       {#if flash?.kind === 'skip'}<span class="mark skip">skip</span>{/if}
       <!-- The key labels are always on: they are small, and a control nobody
-           can see is a control nobody can use (goodlux, 2026-11-27). -->
+           can see is a control nobody can use. -->
       {#if !flash}
         <span class="strip">
           arrow picks &nbsp;·&nbsp; shift+arrow rejects that one &nbsp;·&nbsp; {format === 'quad' ? 'n' : '↓ or n'} none of these &nbsp;·&nbsp; space skip
