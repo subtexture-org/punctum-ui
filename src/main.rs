@@ -447,8 +447,8 @@ mod tests {
 
     #[test]
     fn media_id_comes_out_of_any_spelling_of_an_image_address() {
-        assert_eq!(media_id("https://repolex.ai/7r1pl3f0rc3/kira/pan/Image/2buymfzp"), Some("2buymfzp"));
-        assert_eq!(media_id("<pan/Image/2buymfzp>"), Some("2buymfzp"));
+        assert_eq!(media_id("https://repolex.ai/o/s/pan/Image/abc123"), Some("abc123"));
+        assert_eq!(media_id("<pan/Image/abc123>"), Some("abc123"));
         assert_eq!(media_id("https://repolex.ai/x/y/pan/ImageSet/a"), None);
         assert_eq!(media_id("https://repolex.ai/x/y/pan/Image/a b"), None);
     }
@@ -470,8 +470,8 @@ mod tests {
 
     #[test]
     fn store_names_that_could_break_a_url_or_a_query_are_refused() {
-        assert!(valid_store("7r1pl3f0rc3/goodlux"));
-        assert!(!valid_store("goodlux"));
+        assert!(valid_store("squad/alpha"));
+        assert!(!valid_store("alpha"));
         assert!(!valid_store("a/b\"> }"));
         assert!(!valid_store("a/../b"));
     }
