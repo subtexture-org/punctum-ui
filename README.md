@@ -24,27 +24,26 @@ still fresh for Aesthetic), and every trial and reject is recorded on the axis c
 
 ## Keys
 
-One rule on every screen: **an arrow picks the picture it points at; shift with the same
-arrow rejects that picture; space skips.** Quad is laid out as a cross (left, top, bottom,
-right) so that every picture has an arrow, in four boxes of exactly the same size, so no
-picture looks better just for being shown bigger.
+Every screen is two pictures side by side, in boxes of exactly the same size, so neither
+looks better just for being shown bigger. All four answers sit under the arrow keys:
 
-| Screen | Pick | Reject | None of these | Skip |
-|---|---|---|---|---|
-| duel, two pictures | `←` `→` | `shift+←` `shift+→` | `↓` or `n` | `space` |
-| trio, three in a row | `←` `↑` (middle) `→` | `shift` + that arrow | `↓` or `n` | `space` |
-| quad, four in a cross | `←` `↑` `↓` `→` | `shift` + that arrow | `n` | `space` |
+| Key | Answer |
+|---|---|
+| `←` `→` | Pick the picture that arrow points at. |
+| `↑` (or `space`) | Can't choose: the two are too close to call. |
+| `↓` (or `n`) | Neither: neither picture answers the question. |
+| `shift+←` `shift+→` | Reject that picture: a misgeneration that should not be in the data. |
 
 `esc` finishes (it is shown in the top-right corner of every screen), and `?` shows the keys.
 The decision clock is stopped while the keys show, and while the tab is hidden.
-The key labels are always on; they are small and sit at the edges of the pictures. **None of these** says no picture on the screen will do; punctumd counts it as a mild
-dislike of every one of them. A **skip** says you cannot call it: it is recorded as having
-happened, but punctumd learns nothing from it. There is no one-picture (solo) screen: a yes or no
-on one picture taught little, and an old link that asks for solo opens a duel.
+The key labels are always on; they are small and sit at the edges of the pictures. **Neither** says no picture on the screen will do; punctumd counts it as a mild
+dislike of both. **Can't choose** is recorded as a skip: it is kept as having happened, but
+punctumd learns nothing from it. There used to be screens of one, three and four pictures;
+an old link that asks for one of them opens two.
 
-On the setup screen, `1` to `9` choose the question, `d`, `t` and `q` the format, and `enter` begins. Another app can
+On the setup screen, `1` to `9` choose the question, and `enter` begins. Another app can
 open a sitting directly with an address such as
-`http://127.0.0.1:8883/?store=7r1pl3f0rc3/kira&set=archive-no-origin&format=duel&axis=aesthetic&go=1`:
+`http://127.0.0.1:8883/?store=squad/alpha&set=my-set&axis=aesthetic&go=1`:
 `set` is the set's short name or full IRI, `axis` an axis slug (Punctum when left out), and
 without `go=1` the setup screen opens with the choices filled in. subtexture-ui's `duel`
 button beside a set name uses this. A sitting does not begin on an axis punctumd does not have.
