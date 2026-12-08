@@ -140,8 +140,8 @@
     try {
       const rows = JSON.parse(localStorage.getItem(PENDING_KEY) ?? '[]') as Record<string, unknown>[]
       // Before rejects existed, a pending entry was the bare trial body. A
-      // `pan-reject` (a rehearsal reject, a kind that lived one afternoon,
-      // 2026-11-27) is sent through punctumd like any other reject.
+      // `pan-reject` (a rehearsal reject, a short-lived kind) is sent through
+      // punctumd like any other reject.
       return rows.map((r) =>
         r.kind === 'pan-reject'
           ? { ...(r as unknown as Pending), kind: 'reject' }
