@@ -10,8 +10,8 @@ pictures, one keystroke, the next screen. Nothing else is on the screen while yo
     ./target/release/punctum-ui            # http://127.0.0.1:8883
 
 Options: `--punctumd` (default `http://127.0.0.1:7406`), `--pand` (default
-`http://127.0.0.1:7401`), `--judge` (the punctumd store choices are recorded to,
-default `7r1pl3f0rc3/goodlux`), `--port`, `--no-open`.
+`http://127.0.0.1:7401`), `--judge` (the punctumd store choices are recorded to, as
+`org/store`; may be left out when punctumd serves exactly one store), `--port`, `--no-open`.
 
 ## The question
 
