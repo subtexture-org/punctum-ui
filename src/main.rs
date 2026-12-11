@@ -4,14 +4,16 @@
 //! from `web/dist`; this server stands between it and two daemons, because
 //! neither pand nor punctumd lets a page from another address call it:
 //!
-//!   punctumd  slates to judge (`/queue`) and where each choice is recorded
-//!             (`/trials`), always into the judge's store
+//!   punctumd  the axes (`/axes`), slates to judge (`/queue`) and where each
+//!             choice is recorded (`/trials`), always into the judge's store
 //!   pand      the pictures themselves, the list of stores and their sets
 //!
-//! When punctumd is down, or has no `/queue` yet, the server makes REHEARSAL
-//! slates: pictures drawn at random from pand. The page shows those like any
-//! other slate but records nothing, because a choice on a slate punctumd did
-//! not choose would enter its ledger with a sampling it cannot know.
+//! Every screen comes from punctumd. When punctumd is down the sitting does
+//! not start, and when it has nothing left the page says so.
+//!
+//! Every choice is on one AXIS, the question being asked (`/axes`): punctum,
+//! aesthetic, technical and so on. The queue, the trial and the reject all
+//! carry it. A screen shows two, three or four pictures (duel, trio, quad).
 //!
 //! A picture that should not be judged at all is REJECTED (`/reject`):
 //! punctumd marks it rejected in Pan, drops it from the pool, records no
@@ -24,24 +26,14 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use clap::Parser;
-use rand::Rng;
-use rand::seq::SliceRandom;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
-use tokio::sync::Mutex;
+use std::time::Duration;
 
 const ROOT: &str = "https://repolex.ai/";
 const PAN: &str = "https://repolex.ai/ontology/pan/";
-/// A store's picture list is asked of pand at most this often. Long on
-/// purpose: pand takes about 40 s to list a 139k-picture store (measured
-/// 2026-11-24 on s3lk13), and rehearsal only needs a fair random draw, not
-/// the newest pictures.
-const LIST_FOR: Duration = Duration::from_secs(6 * 3600);
-
 #[derive(Parser)]
 #[command(version, about)]
 struct Args {
@@ -61,16 +53,12 @@ struct Args {
     no_open: bool,
 }
 
-type Cached = (Instant, Arc<Vec<String>>);
-
 struct App {
     http: reqwest::Client,
     punctumd: String,
     pand: String,
     judge: String,
     dist: PathBuf,
-    /// Picture ids per store ("org/store"), and per set IRI, for rehearsal.
-    lists: Mutex<HashMap<String, Cached>>,
 }
 
 type S = State<Arc<App>>;
@@ -88,12 +76,12 @@ async fn main() {
         pand: a.pand.trim_end_matches('/').into(),
         judge: a.judge.clone(),
         dist: a.dist.clone(),
-        lists: Mutex::new(HashMap::new()),
     });
     let router = Router::new()
         .route("/api/health", get(health))
         .route("/api/stores", get(stores))
         .route("/api/sets", get(sets))
+        .route("/api/axes", get(axes))
         .route("/api/queue", get(queue))
         .route("/api/trials", post(trials))
         .route("/api/reject", post(reject))
@@ -144,7 +132,7 @@ async fn get_json(app: &App, url: &str) -> Result<(u16, Value), String> {
 async fn health(State(app): S) -> Response {
     let pu = format!("{}/punctum/health", app.punctumd);
     let pa = format!("{}/pan/health", app.pand);
-    let qu = format!("{}/punctum/{}/queue?format=solo&limit=1", app.punctumd, app.judge);
+    let qu = format!("{}/punctum/{}/queue?format=duel&limit=1", app.punctumd, app.judge);
     let (p, a, q) = tokio::join!(get_json(&app, &pu), get_json(&app, &pa), get_json(&app, &qu));
     let up = |r: &Result<(u16, Value), String>| matches!(r, Ok((c, _)) if *c < 300);
     let version = |r: &Result<(u16, Value), String>| r.as_ref().ok().and_then(|(_, v)| v.get("version").cloned());
@@ -225,6 +213,18 @@ async fn sets(State(app): S, Query(q): Query<StoreQ>) -> Response {
     }
 }
 
+// ---- axes ------------------------------------------------------------------
+
+/// The questions a picture can be judged on (punctum, aesthetic, technical,
+/// ...), each with its prompt and how many trials it has, from punctumd.
+async fn axes(State(app): S) -> Response {
+    match get_json(&app, &format!("{}/punctum/{}/axes", app.punctumd, app.judge)).await {
+        Ok((200, v)) => Json(v).into_response(),
+        Ok((c, _)) => gateway(format!("punctumd's /axes answered {c}")),
+        Err(e) => gateway(format!("punctumd is not answering: {e}")),
+    }
+}
+
 // ---- queue ----------------------------------------------------------------
 
 #[derive(Deserialize)]
@@ -233,15 +233,21 @@ struct QueueQ {
     format: String,
     #[serde(default)]
     limit: Option<usize>,
+    /// The axis slug being judged; punctumd's queue is per axis.
+    #[serde(default)]
+    axis: Option<String>,
     #[serde(default)]
     pan_store: Option<String>,
     #[serde(default)]
     set_id: Option<String>,
+    /// Comma-separated media ids punctumd should leave out: pictures the page
+    /// already holds, has just shown, or has rejected.
+    #[serde(default)]
+    exclude_ids: Option<String>,
 }
 
 fn per_slate(format: &str) -> Option<usize> {
     match format {
-        "solo" => Some(1),
         "duel" => Some(2),
         "trio" => Some(3),
         "quad" => Some(4),
@@ -263,7 +269,7 @@ fn media_id(iri: &str) -> Option<&str> {
 
 async fn queue(State(app): S, Query(q): Query<QueueQ>) -> Response {
     let Some(k) = per_slate(&q.format) else {
-        return bad("format must be solo, duel, trio or quad");
+        return bad("format must be duel, trio or quad");
     };
     let limit = q.limit.unwrap_or(20).clamp(1, 50);
     if let Some(s) = &q.pan_store {
@@ -271,8 +277,13 @@ async fn queue(State(app): S, Query(q): Query<QueueQ>) -> Response {
             return bad("panStore must be org/store");
         }
     }
-    // punctumd first: its slates are the real ones.
     let mut url = format!("{}/punctum/{}/queue?format={}&limit={limit}", app.punctumd, app.judge, q.format);
+    if let Some(a) = &q.axis {
+        if !valid_id(a) {
+            return bad("axis must be an axis slug");
+        }
+        url.push_str(&format!("&axis={a}"));
+    }
     if let Some(s) = &q.pan_store {
         url.push_str(&format!("&panStore={s}"));
     }
@@ -280,21 +291,21 @@ async fn queue(State(app): S, Query(q): Query<QueueQ>) -> Response {
         url.push_str("&setId=");
         url.push_str(&s.replace('%', "%25").replace('&', "%26").replace('#', "%23").replace('?', "%3F"));
     }
-    let why = match get_json(&app, &url).await {
+    if let Some(ex) = &q.exclude_ids {
+        let ids: Vec<&str> = ex.split(',').filter(|id| valid_id(id)).collect();
+        if !ids.is_empty() {
+            url.push_str("&excludeIds=");
+            url.push_str(&ids.join(","));
+        }
+    }
+    // An empty list is an answer: punctumd has nothing left to show.
+    match get_json(&app, &url).await {
         Ok((200, v)) => {
             let rows = v.get("slates").cloned().unwrap_or(v);
-            let slates = normalise(&rows, k);
-            if !slates.is_empty() {
-                return Json(json!({ "source": "punctum", "slates": slates })).into_response();
-            }
-            "punctumd's /queue returned no usable slates".to_string()
+            Json(json!({ "slates": normalise(&rows, k) })).into_response()
         }
-        Ok((c, _)) => format!("punctumd's /queue answered {c}"),
-        Err(e) => format!("punctumd is not answering: {e}"),
-    };
-    match rehearsal(&app, k, limit, q.pan_store.as_deref(), q.set_id.as_deref()).await {
-        Ok(slates) => Json(json!({ "source": "rehearsal", "why": why, "slates": slates })).into_response(),
-        Err(e) => gateway(format!("{why}; and no rehearsal slates either: {e}")),
+        Ok((c, _)) => gateway(format!("punctumd's /queue answered {c}")),
+        Err(e) => gateway(format!("punctumd is not answering: {e}")),
     }
 }
 
@@ -327,103 +338,6 @@ fn normalise(rows: &Value, k: usize) -> Vec<Value> {
             }))
         })
         .collect()
-}
-
-/// Every picture id in one store, from pand's change feed read from the start.
-async fn store_list(app: &App, store: &str) -> Result<Arc<Vec<String>>, String> {
-    if let Some((at, l)) = app.lists.lock().await.get(store) {
-        if at.elapsed() < LIST_FOR {
-            return Ok(l.clone());
-        }
-    }
-    let (code, v) = get_json(app, &format!("{}/pan/{store}/images", app.pand)).await?;
-    if code != 200 {
-        return Err(format!("pand /pan/{store}/images answered {code}"));
-    }
-    let ids: Vec<String> = v["images"]
-        .as_array()
-        .map(|a| {
-            a.iter()
-                .filter(|r| !r["is_rejected"].as_bool().unwrap_or(false))
-                .filter_map(|r| media_id(r["id"].as_str()?).map(String::from))
-                .collect()
-        })
-        .unwrap_or_default();
-    let l = Arc::new(ids);
-    app.lists.lock().await.insert(store.to_string(), (Instant::now(), l.clone()));
-    Ok(l)
-}
-
-async fn set_list(app: &App, store: &str, set: &str) -> Result<Arc<Vec<String>>, String> {
-    let key = format!("set {set}");
-    if let Some((at, l)) = app.lists.lock().await.get(&key) {
-        if at.elapsed() < LIST_FOR {
-            return Ok(l.clone());
-        }
-    }
-    if !set.starts_with(&format!("{ROOT}{store}/pan/ImageSet/")) || set.contains(['>', '"', ' ', '\n']) {
-        return Err("setId must be an image set address in the chosen store".into());
-    }
-    let q = format!("PREFIX pan: <{PAN}> SELECT ?m WHERE {{ ?m pan:relatedToId <{set}> }}");
-    let rows = select(app, store, &q).await?;
-    let ids: Vec<String> = rows.iter().filter_map(|b| media_id(b["m"]["value"].as_str()?).map(String::from)).collect();
-    let l = Arc::new(ids);
-    app.lists.lock().await.insert(key, (Instant::now(), l.clone()));
-    Ok(l)
-}
-
-/// Random slates from pand. With no store chosen, a store is drawn in
-/// proportion to its size for each picture, so every picture in the squad
-/// is equally likely; the k pictures on one slate are always different.
-async fn rehearsal(app: &App, k: usize, limit: usize, store: Option<&str>, set: Option<&str>) -> Result<Vec<Value>, String> {
-    let pools: Vec<(String, Arc<Vec<String>>)> = match (store, set) {
-        (Some(s), Some(set)) => vec![(s.to_string(), set_list(app, s, set).await?)],
-        (Some(s), None) => vec![(s.to_string(), store_list(app, s).await?)],
-        (None, _) => {
-            let (code, v) = get_json(app, &format!("{}/pan/stores", app.pand)).await?;
-            if code != 200 {
-                return Err(format!("pand /pan/stores answered {code}"));
-            }
-            // All at once: the slowest store sets the wait, not the sum of them.
-            let ids: Vec<String> = v
-                .as_array()
-                .cloned()
-                .unwrap_or_default()
-                .iter()
-                .filter_map(|r| Some(format!("{}/{}", r["org"].as_str()?, r["store"].as_str()?)))
-                .filter(|id| valid_store(id))
-                .collect();
-            let lists = futures_util::future::join_all(ids.iter().map(|id| store_list(app, id))).await;
-            ids.into_iter().zip(lists).filter_map(|(id, l)| Some((id, l.ok()?))).collect()
-        }
-    };
-    let total: usize = pools.iter().map(|(_, l)| l.len()).sum();
-    if total < k {
-        return Err(format!("only {total} pictures to draw from"));
-    }
-    let mut rng = rand::thread_rng();
-    let mut slates = Vec::new();
-    for _ in 0..limit {
-        let mut picked: Vec<(String, String)> = Vec::new();
-        let mut tries = 0;
-        while picked.len() < k && tries < 100 {
-            tries += 1;
-            let mut n = rng.gen_range(0..total);
-            let (store, list) = pools.iter().find(|(_, l)| if n < l.len() { true } else { n -= l.len(); false }).unwrap();
-            let id = list[n].clone();
-            if !picked.iter().any(|(_, x)| *x == id) {
-                picked.push((store.clone(), id));
-            }
-        }
-        picked.shuffle(&mut rng);
-        let cands: Vec<Value> = picked
-            .iter()
-            .enumerate()
-            .map(|(i, (s, id))| json!({ "imageId": format!("{ROOT}{s}/pan/Image/{id}"), "mediaId": id, "slotIndex": i, "priorScore": null }))
-            .collect();
-        slates.push(json!({ "samplingStrategy": null, "stimulusId": null, "candidates": cands }));
-    }
-    Ok(slates)
 }
 
 // ---- trials ---------------------------------------------------------------
