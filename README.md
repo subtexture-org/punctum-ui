@@ -13,6 +13,19 @@ Options: `--punctumd` (default `http://127.0.0.1:7406`), `--pand` (default
 `http://127.0.0.1:7401`), `--judge` (the punctumd store choices are recorded to, as
 `org/store`; may be left out when punctumd serves exactly one store), `--port`, `--no-open`.
 
+### Who it acts for
+
+punctum-ui calls pand and punctumd as a service with its own token, so it keeps
+working when the daemons stop serving unknown callers. Grant it once, from your
+own repo in a plain terminal:
+
+    git lex identity grant punctum-ui --scope "pan:read punctum:read punctum:write"
+
+Every call to either daemon then carries the token, pictures included (a page's
+`<img>` cannot send one itself). Without a grant it sends none and the daemons
+serve it as an unknown caller, which works only while their auth mode is
+permissive. `/api/health` says which. End it with `git lex identity revoke punctum-ui`.
+
 ## The question
 
 Every sitting answers one question, an **axis** in punctumd: Punctum (which do I prefer

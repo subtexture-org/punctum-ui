@@ -15,6 +15,10 @@
 //! aesthetic, technical and so on. The queue, the trial and the reject all
 //! carry it. A screen shows two, three or four pictures (duel, trio, quad).
 //!
+//! Every call to either daemon carries this server's service token when a
+//! grant is in force (see `identity`): the pictures too, because a page's
+//! <img> cannot send an Authorization header of its own.
+//!
 //! A picture that should not be judged at all is REJECTED (`/reject`):
 //! punctumd marks it rejected in Pan, drops it from the pool, records no
 //! trial, and hands back a clean slate to show instead.
@@ -31,6 +35,9 @@ use serde_json::{Value, json};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
+
+mod identity;
+use identity::ServiceToken;
 
 const ROOT: &str = "https://repolex.ai/";
 const PAN: &str = "https://repolex.ai/ontology/pan/";
@@ -60,6 +67,39 @@ struct App {
     pand: String,
     judge: String,
     dist: PathBuf,
+    /// This server's service token, sent on every daemon call when there is one.
+    identity: ServiceToken,
+}
+
+impl App {
+    /// Send a request with this server's token when there is one. A daemon
+    /// refuses a token it cannot verify (401); then the token is asked for
+    /// once more and the request sent again, with the new token or with none.
+    /// Never a stale token twice, and never a failure for the lack of one.
+    async fn send(&self, build: impl Fn() -> reqwest::RequestBuilder) -> Result<reqwest::Response, reqwest::Error> {
+        let token = self.identity.get().await;
+        let r = with(build(), token.as_deref()).send().await?;
+        if r.status() != reqwest::StatusCode::UNAUTHORIZED || token.is_none() {
+            return Ok(r);
+        }
+        let Some(again) = self.identity.refused().await else {
+            return build().send().await;
+        };
+        let r = with(build(), Some(&again)).send().await?;
+        if r.status() != reqwest::StatusCode::UNAUTHORIZED {
+            return Ok(r);
+        }
+        let why = r.headers().get(reqwest::header::WWW_AUTHENTICATE).and_then(|v| v.to_str().ok()).unwrap_or("401").to_string();
+        self.identity.distrust(format!("a daemon refused this server's token: {why}")).await;
+        build().send().await
+    }
+}
+
+fn with(req: reqwest::RequestBuilder, token: Option<&str>) -> reqwest::RequestBuilder {
+    match token {
+        Some(t) => req.bearer_auth(t),
+        None => req,
+    }
 }
 
 type S = State<Arc<App>>;
@@ -88,6 +128,7 @@ async fn main() {
         pand: a.pand.trim_end_matches('/').into(),
         judge: judge.clone(),
         dist: a.dist.clone(),
+        identity: ServiceToken::from_git_lex(),
     });
     let router = Router::new()
         .route("/api/health", get(health))
@@ -166,7 +207,7 @@ fn valid_id(s: &str) -> bool {
 }
 
 async fn get_json(app: &App, url: &str) -> Result<(u16, Value), String> {
-    let r = app.http.get(url).send().await.map_err(|e| e.to_string())?;
+    let r = app.send(|| app.http.get(url)).await.map_err(|e| e.to_string())?;
     let code = r.status().as_u16();
     let v = r.json::<Value>().await.unwrap_or(Value::Null);
     Ok((code, v))
@@ -179,10 +220,12 @@ async fn health(State(app): S) -> Response {
     let pa = format!("{}/pan/health", app.pand);
     let qu = format!("{}/punctum/{}/queue?format=duel&limit=1", app.punctumd, app.judge);
     let (p, a, q) = tokio::join!(get_json(&app, &pu), get_json(&app, &pa), get_json(&app, &qu));
+    let why_not = app.identity.why_not().await;
     let up = |r: &Result<(u16, Value), String>| matches!(r, Ok((c, _)) if *c < 300);
     let version = |r: &Result<(u16, Value), String>| r.as_ref().ok().and_then(|(_, v)| v.get("version").cloned());
     Json(json!({
         "judge": app.judge,
+        "identity": { "service": identity::SERVICE, "sending": why_not.is_none(), "whyNot": why_not },
         "punctum": { "up": up(&p), "version": version(&p), "queue": up(&q),
                      "error": p.as_ref().err() },
         "pan": { "up": up(&a), "version": version(&a), "error": a.as_ref().err() },
@@ -211,13 +254,15 @@ async fn stores(State(app): S) -> Response {
 }
 
 async fn select(app: &App, store: &str, query: &str) -> Result<Vec<Value>, String> {
+    let url = format!("{}/pan/{store}/sparql", app.pand);
     let r = app
-        .http
-        .post(format!("{}/pan/{store}/sparql", app.pand))
-        .header(header::CONTENT_TYPE, "application/sparql-query")
-        .header(header::ACCEPT, "application/sparql-results+json")
-        .body(query.to_string())
-        .send()
+        .send(|| {
+            app.http
+                .post(&url)
+                .header(header::CONTENT_TYPE, "application/sparql-query")
+                .header(header::ACCEPT, "application/sparql-results+json")
+                .body(query.to_string())
+        })
         .await
         .map_err(|e| e.to_string())?;
     if !r.status().is_success() {
@@ -390,7 +435,7 @@ fn normalise(rows: &Value, k: usize) -> Vec<Value> {
 /// The page's choice, passed to punctumd unchanged, into the judge's store.
 async fn trials(State(app): S, Json(body): Json<Value>) -> Response {
     let url = format!("{}/punctum/{}/trials", app.punctumd, app.judge);
-    match app.http.post(&url).json(&body).send().await {
+    match app.send(|| app.http.post(&url).json(&body)).await {
         Ok(r) => {
             let code = StatusCode::from_u16(r.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
             let v = r.json::<Value>().await.unwrap_or(Value::Null);
@@ -416,7 +461,7 @@ async fn reject(State(app): S, Json(body): Json<Value>) -> Response {
     }
     let k = body.get("format").and_then(Value::as_str).and_then(per_slate);
     let url = format!("{}/punctum/{}/reject", app.punctumd, app.judge);
-    let r = match app.http.post(&url).json(&body).send().await {
+    let r = match app.send(|| app.http.post(&url).json(&body)).await {
         Ok(r) => r,
         Err(e) => return gateway(format!("punctumd is not answering: {e}")),
     };
@@ -449,7 +494,8 @@ async fn picture(app: &App, id: &str, tail: &str) -> Response {
     if !valid_id(id) {
         return bad("not a media id");
     }
-    let r = match app.http.get(format!("{}/pan/media/{id}{tail}", app.pand)).send().await {
+    let url = format!("{}/pan/media/{id}{tail}", app.pand);
+    let r = match app.send(|| app.http.get(&url)).await {
         Ok(r) => r,
         Err(e) => return gateway(format!("pand is not answering: {e}")),
     };
