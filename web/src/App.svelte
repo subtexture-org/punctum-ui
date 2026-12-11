@@ -24,7 +24,7 @@
     candidates: Cand[]
     images?: Promise<HTMLImageElement[]>
   }
-  type Format = 'duel' | 'trio' | 'quad'
+  type Format = 'duel'
   type Axis = { id: string; slug: string; title: string; prompt: string; trials: number; scoredImages: number; hasModel: boolean }
   type Health = {
     judge: string
@@ -39,16 +39,13 @@
   const FLASH_MS = 110
   /** A reject changes Pan, so its stamp stays a touch longer, still under a quarter second. */
   const REJECT_MS = 200
-  /** Which picture each arrow points at. Quad is laid out as a cross:
-   * slot 0 on the left, 1 at the top, 2 at the bottom, 3 on the right. */
-  const ARROW_SLOT: Record<Format, Record<string, number>> = {
-    duel: { ArrowLeft: 0, ArrowRight: 1 },
-    trio: { ArrowLeft: 0, ArrowUp: 1, ArrowRight: 2 },
-    quad: { ArrowLeft: 0, ArrowUp: 1, ArrowDown: 2, ArrowRight: 3 },
-  }
+  /** Every screen is two pictures side by side: the left arrow points at
+   * slot 0 and the right arrow at slot 1. Up and down point at no picture,
+   * so they say something about both: up cannot choose, down wants neither. */
+  const ARROW_SLOT: Record<string, number> = { ArrowLeft: 0, ArrowRight: 1 }
   const ARROW_OF = ['←', '↑', '↓', '→']
-  /** The arrow for each slot, per format; the inverse of ARROW_SLOT. */
-  const LABELS: Record<Format, string[]> = { duel: ['←', '→'], trio: ['←', '↑', '→'], quad: ['←', '↑', '↓', '→'] }
+  /** The arrow for each slot; the inverse of ARROW_SLOT. */
+  const LABELS = ['←', '→']
   const REFILL_BELOW = 6
   const PENDING_KEY = 'punctum-ui.pending'
 
@@ -56,7 +53,9 @@
   let healthError = $state<string | null>(null)
   let stores = $state<Store[]>([])
   let sets = $state<SetRow[]>([])
-  let format = $state<Format>('duel')
+  /** The one kind of screen there is; sent with every request so punctumd
+   * and the record both say so. */
+  const format: Format = 'duel'
   /** The question this sitting answers; punctumd's own default is punctum. */
   let axes = $state<Axis[]>([])
   let axis = $state('punctum')
@@ -465,7 +464,7 @@
   /** punctumd's clean slate, slotted in among the ones already being
    * preloaded so it is decoded before its turn comes. */
   function useReplacement(s: Slate | null | undefined) {
-    if (!s || !judging || s.candidates.length !== { duel: 2, trio: 3, quad: 4 }[format]) return
+    if (!s || !judging || s.candidates.length !== 2) return
     const slate: Slate = { ...s }
     if (hasRejected(slate)) return
     buffer.splice(Math.min(AHEAD - 1, buffer.length), 0, slate)
@@ -526,9 +525,6 @@
       }
       const n = Number(e.key)
       if (n >= 1 && n <= axes.length) axis = axes[n - 1].slug
-      else if (e.key === 'd') format = 'duel'
-      else if (e.key === 't') format = 'trio'
-      else if (e.key === 'q') format = 'quad'
       else if (e.key === 'Enter' && canBegin) start()
       else return
       e.preventDefault()
@@ -546,16 +542,15 @@
     if (e.repeat || t0 === null || !current || help) return
     const k = e.key
     const at = e.timeStamp
-    // One rule on every screen: an arrow picks, shift with the same arrow
-    // rejects that picture, space skips. None of these is n, and also the
-    // down arrow where no picture sits below (duel and trio); quad's down
-    // arrow is a picture.
-    // punctumd learns from a none (a mild dislike of every picture on the
-    // screen); it learns nothing from a skip.
-    const slot = ARROW_SLOT[format][k]
+    // All four answers sit under one hand: left and right pick, shift with
+    // the same arrow rejects that picture, up cannot choose between them,
+    // down wants neither. Space and n still work as up and down.
+    // punctumd learns from a neither (a mild dislike of both pictures); it
+    // learns nothing from a cannot-choose, which is recorded as a skip.
+    const slot = ARROW_SLOT[k]
     let done = true
-    if (k === ' ' && !e.shiftKey) choose('skipped', null, at)
-    else if (!e.shiftKey && (k === 'n' || (k === 'ArrowDown' && slot === undefined))) choose('none', null, at)
+    if (!e.shiftKey && (k === 'ArrowUp' || k === ' ')) choose('skipped', null, at)
+    else if (!e.shiftKey && (k === 'ArrowDown' || k === 'n')) choose('none', null, at)
     else if (slot !== undefined) e.shiftKey ? reject(slot) : choose('selected', slot, at)
     else done = false
     if (done) e.preventDefault()
@@ -577,10 +572,7 @@
   async function fromAddress() {
     const q = new URLSearchParams(location.search)
     if (![...q.keys()].length) return
-    const f = q.get('format')
-    // An old link may still say solo, which no longer exists; it opens as a duel.
-    if (f === 'duel' || f === 'trio' || f === 'quad') format = f
-    else if (f === 'solo') format = 'duel'
+    // An old link may still name a format; every sitting is a duel now.
     const a = q.get('axis')
     if (a && /^[\w.-]+$/.test(a)) axis = a
     const s = q.get('store')
@@ -655,7 +647,7 @@
             >
           {/if}
           {#if !flash}
-            {@const arrow = LABELS[format][i]}
+            {@const arrow = LABELS[i]}
             <span class="hint at{ARROW_OF.indexOf(arrow)}">{arrow}</span>
           {/if}
           {#if flash?.kind === 'reject' && chosen}
@@ -668,12 +660,12 @@
           {/if}
         </div>
       {/each}
-      {#if flash?.kind === 'skip'}<span class="mark skip">skip</span>{/if}
+      {#if flash?.kind === 'skip'}<span class="mark skip">can't choose</span>{/if}
       <!-- The key labels are always on: they are small, and a control nobody
            can see is a control nobody can use. -->
       {#if !flash}
         <span class="strip">
-          arrow picks &nbsp;·&nbsp; shift+arrow rejects that one &nbsp;·&nbsp; {format === 'quad' ? 'n' : '↓ or n'} none of these &nbsp;·&nbsp; space skip
+          ← → pick &nbsp;·&nbsp; ↑ can't choose &nbsp;·&nbsp; ↓ neither &nbsp;·&nbsp; shift+arrow rejects that one
         </span>
         <button
           class="meta"
@@ -698,8 +690,8 @@
     {#if help}
       <aside class="keys">
         <p class="small">{axisNow?.title ?? axis}: {axisNow?.prompt ?? ''} · the clock is stopped while this is open</p>
-        <p><b>arrow</b> pick that one <b>shift + arrow</b> reject that one</p>
-        <p><b>{format === 'quad' ? 'n' : '↓ or n'}</b> none of these <b>space</b> skip <b>esc</b> finish <b>?</b> hide, then choose</p>
+        <p><b>← →</b> pick that one <b>shift + ← →</b> reject that one</p>
+        <p><b>↑</b> can't choose <b>↓</b> neither <b>esc</b> finish <b>?</b> hide, then choose</p>
         <p class="small">
           recording to {health?.judge}
           {#if pending.length} · {pending.length} waiting to send{/if}
@@ -751,16 +743,6 @@
         {#if !axisKnown}<p class="nogo">punctumd has no axis called “{axis}”; choose one above</p>{/if}
       </section>
     {/if}
-
-    <section class="formats">
-      {#each [['duel', 'd', 'two pictures'], ['trio', 't', 'three in a row'], ['quad', 'q', 'four in a cross']] as [f, key, what] (f)}
-        <button class:on={format === f} onclick={() => (format = f as Format)}>
-          <span class="fname">{f}</span>
-          <span class="fwhat">{what}</span>
-          <kbd>{key}</kbd>
-        </button>
-      {/each}
-    </section>
 
     <section class="filters">
       <label>
@@ -818,12 +800,12 @@
     {#if health && !(health.pan.up && health.punctum.up)}<p class="nogo">{!health.pan.up ? 'pand is not answering, so there are no pictures' : 'punctumd is not answering, so there are no screens to judge'}</p>{/if}
 
     <section class="keys-ref">
-      <p><b>pick</b> the arrow that points at it: ← → on duel, ← ↑ → on trio, ← ↑ ↓ → on quad</p>
+      <p><b>pick</b> ← or →, the arrow that points at it</p>
       <p><b>reject</b> shift + that arrow: a misgeneration that should not be in the data. Marks it rejected in Pan; that screen counts for nothing</p>
-      <p><b>none</b> n, or ↓ on duel and trio: none of these will do. Counts as a mild dislike of every picture shown</p>
-      <p><b>skip</b> space: cannot call it. Nothing is learned from that screen</p>
+      <p><b>can't choose</b> ↑ (or space): the two are too close to call. Nothing is learned from that screen</p>
+      <p><b>neither</b> ↓ (or n): neither answers the question. Counts as a mild dislike of both</p>
       <p><b>always</b> esc finish, back here · ? keys, and the clock stops while they show</p>
-      <p><b>here</b> 1–{Math.max(axes.length, 1)} the question · d t q the format · enter begin</p>
+      <p><b>here</b> 1–{Math.max(axes.length, 1)} the question · enter begin</p>
     </section>
 
     <section class="state">
@@ -880,42 +862,6 @@
     font-weight: normal;
     letter-spacing: 0.02em;
     margin: 0 0 3rem;
-  }
-  .formats {
-    display: grid;
-    grid-template-columns: repeat(3, 1fr);
-    gap: 0;
-    border: 1px solid #000;
-  }
-  .formats button {
-    font: inherit;
-    background: #fff;
-    color: #000;
-    border: 0;
-    border-right: 1px solid #000;
-    padding: 1.1rem 1rem;
-    text-align: left;
-    cursor: pointer;
-    display: grid;
-    gap: 0.3rem;
-  }
-  .formats button:last-child {
-    border-right: 0;
-  }
-  .formats button.on {
-    background: #000;
-    color: #fff;
-  }
-  .fname {
-    font-size: 1.4rem;
-  }
-  .fwhat {
-    font-size: 0.85rem;
-    opacity: 0.75;
-  }
-  .formats kbd {
-    justify-self: start;
-    margin-top: 0.4rem;
   }
   .axes {
     display: grid;
@@ -1083,31 +1029,10 @@
     padding: 1.2vmin;
     box-sizing: border-box;
   }
+  /* Two equal boxes keep it a fair fight: a picture shown bigger looks more
+     detailed, and would win for that alone. */
   .stage.duel {
     grid-template: 1fr / 1fr 1fr;
-  }
-  /* Quad is a cross, so each arrow points at its picture. Four equal boxes:
-     every box is one column wide and two rows tall, the side ones centred
-     on the middle line. Equal boxes keep it a fair fight: a picture shown
-     bigger looks more detailed, and would win for that alone. */
-  /* Trio: three equal boxes in a row; ↑ takes the middle one. */
-  .stage.trio {
-    grid-template: 1fr / repeat(3, 1fr);
-  }
-  .stage.quad {
-    grid-template: repeat(4, 1fr) / repeat(3, 1fr);
-  }
-  .quad .s0 {
-    grid-area: 2 / 1 / 4 / 2;
-  }
-  .quad .s1 {
-    grid-area: 1 / 2 / 3 / 3;
-  }
-  .quad .s2 {
-    grid-area: 3 / 2 / 5 / 3;
-  }
-  .quad .s3 {
-    grid-area: 2 / 3 / 4 / 4;
   }
   .slot {
     position: relative;
@@ -1287,9 +1212,6 @@
     margin-top: 0.4em;
     font-size: 1.5vmin;
     letter-spacing: 0.1em;
-  }
-  .quad .stamp {
-    font-size: 6vmin;
   }
   @keyframes slam {
     from {
