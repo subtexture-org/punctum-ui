@@ -43,9 +43,10 @@ struct Args {
     punctumd: String,
     #[arg(long, default_value = "http://127.0.0.1:7401")]
     pand: String,
-    /// Whose taste is being mapped: the punctumd store every trial goes to.
-    #[arg(long, default_value = "7r1pl3f0rc3/goodlux")]
-    judge: String,
+    /// Whose taste is being mapped: the punctumd store every trial goes to,
+    /// as org/store. May be left out when punctumd serves exactly one store.
+    #[arg(long)]
+    judge: Option<String>,
     /// The built page. Read off disk on every request, so a rebuild shows on reload.
     #[arg(long, default_value = "web/dist")]
     dist: PathBuf,
@@ -66,15 +67,26 @@ type S = State<Arc<App>>;
 #[tokio::main]
 async fn main() {
     let a = Args::parse();
+    let http = reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(2))
+        .timeout(Duration::from_secs(60))
+        .build()
+        .expect("http client");
+    let punctumd: String = a.punctumd.trim_end_matches('/').into();
+    // punctumd is only asked which stores it serves when no judge was named.
+    let listed = match a.judge {
+        Some(_) => Ok(Vec::new()),
+        None => listed_stores(&http, &punctumd).await,
+    };
+    let judge = pick_judge(a.judge.as_deref(), listed).unwrap_or_else(|e| {
+        eprintln!("punctum-ui: {e}");
+        std::process::exit(2)
+    });
     let app = Arc::new(App {
-        http: reqwest::Client::builder()
-            .connect_timeout(Duration::from_secs(2))
-            .timeout(Duration::from_secs(60))
-            .build()
-            .expect("http client"),
-        punctumd: a.punctumd.trim_end_matches('/').into(),
+        http,
+        punctumd,
         pand: a.pand.trim_end_matches('/').into(),
-        judge: a.judge.clone(),
+        judge: judge.clone(),
         dist: a.dist.clone(),
     });
     let router = Router::new()
@@ -95,7 +107,7 @@ async fn main() {
         std::process::exit(1)
     });
     println!("punctum-ui listening on http://{addr}");
-    println!("punctumd {}  ·  pand {}  ·  judge {}", a.punctumd, a.pand, a.judge);
+    println!("punctumd {}  ·  pand {}  ·  judge {}", a.punctumd, a.pand, judge);
     if !a.no_open {
         let _ = open::that(format!("http://{addr}"));
     }
@@ -114,6 +126,39 @@ fn bad(msg: impl ToString) -> Response {
 fn valid_store(s: &str) -> bool {
     let ok = |p: &str| !p.is_empty() && p.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.');
     s.split_once('/').is_some_and(|(o, n)| ok(o) && ok(n))
+}
+
+/// The stores punctumd serves, as org/store.
+async fn listed_stores(http: &reqwest::Client, punctumd: &str) -> Result<Vec<String>, String> {
+    let url = format!("{punctumd}/punctum/stores");
+    let r = http.get(&url).send().await.map_err(|e| format!("punctumd is not answering at {url}: {e}"))?;
+    let v = r.json::<Value>().await.map_err(|e| format!("{url} did not answer with a list: {e}"))?;
+    let rows = v.as_array().ok_or_else(|| format!("{url} did not answer with a list"))?;
+    Ok(rows
+        .iter()
+        .filter_map(|r| Some(format!("{}/{}", r.get("org")?.as_str()?, r.get("store")?.as_str()?)))
+        .filter(|id| valid_store(id))
+        .collect())
+}
+
+/// Which store the choices go to. A named judge is used as given. With none
+/// named, punctumd's only store is the judge; with several, or none, there
+/// is nothing to choose by, and the reply says what to pass.
+fn pick_judge(given: Option<&str>, listed: Result<Vec<String>, String>) -> Result<String, String> {
+    if let Some(j) = given {
+        return if valid_store(j) { Ok(j.into()) } else { Err(format!("--judge must be org/store, got {j:?}")) };
+    }
+    let mut stores = listed.map_err(|e| format!("{e}\nname the judge's store with --judge org/store"))?;
+    stores.sort();
+    match stores.len() {
+        1 => Ok(stores.remove(0)),
+        0 => Err("punctumd serves no stores yet; name the judge's store with --judge org/store".into()),
+        _ => Err(format!(
+            "punctumd serves {} stores; name the judge's with --judge org/store. One of:\n  {}",
+            stores.len(),
+            stores.join("\n  ")
+        )),
+    }
 }
 
 fn valid_id(s: &str) -> bool {
@@ -466,6 +511,18 @@ mod tests {
         assert_eq!(out.len(), 1);
         assert_eq!(out[0]["candidates"][0]["mediaId"], "a");
         assert_eq!(out[0]["samplingStrategy"], "gray-zone");
+    }
+
+    #[test]
+    fn the_judge_is_the_one_named_or_the_only_store_and_never_a_guess() {
+        let two = || Ok(vec!["squad/beta".to_string(), "squad/alpha".to_string()]);
+        assert_eq!(pick_judge(Some("squad/alpha"), two()).unwrap(), "squad/alpha");
+        assert!(pick_judge(Some("alpha"), two()).unwrap_err().contains("org/store"));
+        assert_eq!(pick_judge(None, Ok(vec!["squad/alpha".into()])).unwrap(), "squad/alpha");
+        let e = pick_judge(None, two()).unwrap_err();
+        assert!(e.contains("2 stores") && e.contains("squad/alpha\n  squad/beta"));
+        assert!(pick_judge(None, Ok(vec![])).unwrap_err().contains("no stores"));
+        assert!(pick_judge(None, Err("down".into())).unwrap_err().contains("--judge"));
     }
 
     #[test]
