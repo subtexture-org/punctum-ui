@@ -81,7 +81,7 @@ showing, or has not yet reported, so it does not hand them back. A screen showin
 pictures as one already lined up, or one of the last 40 shown, is dropped as well.
 
 Move the mouse while judging and each picture shows its Pan address; click it to copy
-`<https://repolex.ai/org/store/pan/Image/id>`, for reporting a picture that behaves oddly.
+`<https://subtexture.org/org/store/pan/Image/id>`, for reporting a picture that behaves oddly.
 
 `copy trial metadata`, always in the bottom-right corner, copies everything that identifies
 the screen as one line: the axis, the format, how punctumd chose it (`samplingStrategy`), its

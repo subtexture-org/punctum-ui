@@ -578,7 +578,7 @@
     const s = q.get('store')
     if (s && /^[\w.-]+\/[\w.-]+$/.test(s)) {
       const name = q.get('set')
-      if (name) wantSet = name.includes('/') ? name : `https://repolex.ai/${s}/pan/ImageSet/${name}`
+      if (name) wantSet = name.includes('/') ? name : `https://subtexture.org/${s}/pan/ImageSet/${name}`
       store = s
     }
     history.replaceState(null, '', location.pathname)

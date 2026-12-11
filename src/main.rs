@@ -39,8 +39,8 @@ use std::time::Duration;
 mod identity;
 use identity::ServiceToken;
 
-const ROOT: &str = "https://repolex.ai/";
-const PAN: &str = "https://repolex.ai/ontology/pan/";
+const ROOT: &str = "https://subtexture.org/";
+const PAN: &str = "https://subtexture.org/ontology/pan/";
 #[derive(Parser)]
 #[command(version, about)]
 struct Args {
@@ -538,20 +538,20 @@ mod tests {
 
     #[test]
     fn media_id_comes_out_of_any_spelling_of_an_image_address() {
-        assert_eq!(media_id("https://repolex.ai/o/s/pan/Image/abc123"), Some("abc123"));
+        assert_eq!(media_id("https://subtexture.org/o/s/pan/Image/abc123"), Some("abc123"));
         assert_eq!(media_id("<pan/Image/abc123>"), Some("abc123"));
-        assert_eq!(media_id("https://repolex.ai/x/y/pan/ImageSet/a"), None);
-        assert_eq!(media_id("https://repolex.ai/x/y/pan/Image/a b"), None);
+        assert_eq!(media_id("https://subtexture.org/x/y/pan/ImageSet/a"), None);
+        assert_eq!(media_id("https://subtexture.org/x/y/pan/Image/a b"), None);
     }
 
     #[test]
     fn a_punctum_slate_with_the_wrong_count_is_dropped_and_slots_are_ordered() {
         let rows = json!([
             { "samplingStrategy": "gray-zone", "candidates": [
-                { "imageId": "https://repolex.ai/o/s/pan/Image/b", "slotIndex": 1, "priorScore": 0.4 },
-                { "imageId": "https://repolex.ai/o/s/pan/Image/a", "slotIndex": 0, "priorScore": 0.6 } ] },
+                { "imageId": "https://subtexture.org/o/s/pan/Image/b", "slotIndex": 1, "priorScore": 0.4 },
+                { "imageId": "https://subtexture.org/o/s/pan/Image/a", "slotIndex": 0, "priorScore": 0.6 } ] },
             { "samplingStrategy": "explore", "candidates": [
-                { "imageId": "https://repolex.ai/o/s/pan/Image/c", "slotIndex": 0 } ] }
+                { "imageId": "https://subtexture.org/o/s/pan/Image/c", "slotIndex": 0 } ] }
         ]);
         let out = normalise(&rows, 2);
         assert_eq!(out.len(), 1);
