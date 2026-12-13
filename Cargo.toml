@@ -1,0 +1,19 @@
+[package]
+name = "punctum-ui"
+version = "0.1.0"
+edition = "2024"
+description = "Punctum's review cockpit: one keystroke per screen of pictures, nothing else on the screen"
+license = "Apache-2.0"
+
+[dependencies]
+axum = "0.8"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "signal", "net", "sync", "fs", "process"] }
+clap = { version = "4", features = ["derive", "wrap_help"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+reqwest = { version = "0.12", default-features = false, features = ["json", "stream"] }
+open = "5"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
